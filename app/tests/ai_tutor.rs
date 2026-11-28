@@ -300,3 +300,83 @@ async fn admin_overrides_prompts_per_kind(pool: PgPool) {
     .await;
     assert_eq!(again.status, StatusCode::NOT_FOUND);
 }
+
+/// Обсуждение человека: свой путь `/people/{slug}/tutor`, свой встроенный промпт, в деталях и
+/// в профиле — `person` вместо `entity`.
+#[sqlx::test(migrator = "nexus::MIGRATOR", fixtures("catalog"))]
+async fn tutor_discusses_people(pool: PgPool) {
+    let state = state(pool);
+    let alice = token(&state, "alice@example.com").await;
+    let bob = token(&state, "bob@example.com").await;
+
+    let missing = send(
+        &state,
+        Method::POST,
+        "/people/nobody-here/tutor",
+        Some(json!({})),
+        &alice,
+    )
+    .await;
+    assert_eq!(missing.status, StatusCode::NOT_FOUND);
+
+    let thread = send(
+        &state,
+        Method::POST,
+        "/people/denis-villeneuve/tutor",
+        Some(json!({ "title": "Вильнёв" })),
+        &alice,
+    )
+    .await;
+    assert_eq!(thread.status, StatusCode::CREATED, "{:?}", thread.json());
+    let id = thread.json()["id"].as_str().unwrap().to_string();
+
+    let list = send(
+        &state,
+        Method::GET,
+        "/people/denis-villeneuve/tutor",
+        None,
+        &alice,
+    )
+    .await;
+    assert_eq!(list.json().as_array().unwrap().len(), 1);
+    let others = send(
+        &state,
+        Method::GET,
+        "/people/denis-villeneuve/tutor",
+        None,
+        &bob,
+    )
+    .await;
+    assert_eq!(others.json().as_array().unwrap().len(), 0);
+
+    let url = fake_model().await;
+    let created = send(
+        &state,
+        Method::POST,
+        "/me/ai-providers",
+        Some(json!({ "kind": "openai", "title": "Свой", "base_url": url,
+                     "model": "m", "api_key": "sk-secret-key-0001" })),
+        &alice,
+    )
+    .await;
+    assert_eq!(created.status, StatusCode::CREATED);
+    let answer = send(
+        &state,
+        Method::POST,
+        &format!("/tutor/{id}/messages"),
+        Some(json!({ "text": "С какого фильма начать?" })),
+        &alice,
+    )
+    .await;
+    assert_eq!(answer.status, StatusCode::OK);
+    assert!(String::from_utf8_lossy(&answer.body).contains("event: done"));
+
+    let detail = send(&state, Method::GET, &format!("/tutor/{id}"), None, &alice).await;
+    let detail = detail.json();
+    assert_eq!(detail["person"]["slug"], "denis-villeneuve");
+    assert!(detail["entity"].is_null());
+    assert_eq!(detail["messages"][1]["content"], "Мастер — это автор.");
+
+    let own = send(&state, Method::GET, "/me/tutor", None, &alice).await;
+    assert_eq!(own.json()["items"][0]["person"]["slug"], "denis-villeneuve");
+}

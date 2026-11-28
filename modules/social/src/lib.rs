@@ -25,8 +25,11 @@ pub mod follows;
 pub mod interests;
 pub mod likes;
 pub mod marks;
+pub mod me_state;
 pub mod models;
 pub mod notes;
+pub mod person_ratings;
+pub mod person_reactions;
 pub mod posts;
 pub mod profiles;
 pub mod ratings;
@@ -64,6 +67,8 @@ pub fn router() -> OpenApiRouter<AppState> {
         .routes(routes!(likes::collection_summary))
         .routes(routes!(likes::like_collection, likes::unlike_collection))
         .routes(routes!(likes::like_person, likes::unlike_person))
+        .routes(routes!(person_ratings::put, person_ratings::delete))
+        .routes(routes!(person_reactions::put, person_reactions::delete))
         .routes(routes!(likes::person_likes))
         .routes(routes!(likes::list))
         .routes(routes!(reputation::recalc))
@@ -94,6 +99,7 @@ pub fn router() -> OpenApiRouter<AppState> {
         .routes(routes!(likes::like_entity, likes::unlike_entity))
         .routes(routes!(marks::get_own, marks::put, marks::delete))
         .routes(routes!(marks::list_own))
+        .routes(routes!(me_state::get))
         .routes(routes!(notes::get_own, notes::put_own, notes::delete_own))
         .routes(routes!(notes::list_own))
         .routes(routes!(annotations::list_book, annotations::create))

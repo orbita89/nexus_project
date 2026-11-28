@@ -12,6 +12,25 @@ use utoipa::ToSchema;
 
 /// Область «для всех сущностей».
 pub const DEFAULT_SCOPE: &str = "default";
+/// Обсуждение человека каталога: свои встроенные тексты, общий `default` (он про произведения)
+/// к нему не применяется — только переопределения области `person`.
+pub const PERSON_SCOPE: &str = "person";
+
+/// Встроенные тексты для человека — там, где они отличаются от книжных.
+pub const PERSON_BUILTINS: &[(&str, &str)] = &[
+    (
+        SYSTEM,
+        "Ты — киновед и литературовед, обсуждаешь с собеседником человека {about}: его путь, \
+работы, стиль, влияние, интересные факты. Отвечай по-русски, по существу и коротко (до 150 слов), \
+без вступлений; советуй, с чего начать знакомство с его работами, если спрашивают. \
+Не выдумывай: если не знаешь — так и скажи.",
+    ),
+    (
+        SUMMARIZE,
+        "Сожми разговор о человеке в резюме до {chars} символов: о чём спрашивал собеседник, \
+к каким выводам пришли, что осталось открытым. Только факты, без вступлений.",
+    ),
+];
 pub const MAX_TEMPLATE: usize = 6_000;
 
 /// Описание промпта: ключ, назначение, подстановки и встроенный текст.
@@ -110,8 +129,16 @@ impl Templates {
 
     fn resolve(kind: &str, rows: Vec<(String, String, String)>) -> Self {
         let mut out = Self::default();
-        // Сначала default, потом тип — тип перекрывает.
-        for wanted in [DEFAULT_SCOPE, kind] {
+        let scopes: &[&str] = if kind == PERSON_SCOPE {
+            for (key, text) in PERSON_BUILTINS {
+                out.0.insert(key, (*text).to_string());
+            }
+            &[PERSON_SCOPE]
+        } else {
+            // Сначала default, потом тип — тип перекрывает.
+            &[DEFAULT_SCOPE, kind]
+        };
+        for &wanted in scopes {
             for (key, scope, template) in &rows {
                 if scope == wanted {
                     if let Some(d) = def(key) {
@@ -177,6 +204,17 @@ mod tests {
 
     fn row(key: &str, scope: &str, t: &str) -> (String, String, String) {
         (key.into(), scope.into(), t.into())
+    }
+
+    #[test]
+    fn person_ignores_default_and_has_own_builtin() {
+        let rows = vec![
+            row(SYSTEM, "default", "про книги"),
+            row(QUOTE, "person", "q"),
+        ];
+        let t = Templates::resolve(PERSON_SCOPE, rows);
+        assert!(t.get(SYSTEM).contains("обсуждаешь с собеседником человека"));
+        assert_eq!(t.get(QUOTE), "q");
     }
 
     #[test]

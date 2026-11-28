@@ -7440,6 +7440,305 @@
         ]
       }
     },
+    "/api/v1/social/people/{slug}/rating": {
+      "put": {
+        "tags": [
+          "people"
+        ],
+        "summary": "Поставить или изменить свою оценку человеку.",
+        "operationId": "rate_person",
+        "parameters": [
+          {
+            "name": "slug",
+            "in": "path",
+            "description": "slug человека",
+            "required": true,
+            "schema": {
+              "type": "string"
+            },
+            "example": "denis-villeneuve"
+          }
+        ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/PersonRatingBody"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "description": "Сводка с учётом своей оценки",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/RatingBrief"
+                }
+              }
+            }
+          },
+          "400": {
+            "description": "Оценка не 1–10",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          },
+          "401": {
+            "description": "Нет токена",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          },
+          "404": {
+            "description": "Человека нет или он скрыт",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          }
+        },
+        "security": [
+          {
+            "bearer": []
+          }
+        ]
+      },
+      "delete": {
+        "tags": [
+          "people"
+        ],
+        "summary": "Снять свою оценку → сводка без неё (даже если оценки не было).",
+        "operationId": "unrate_person",
+        "parameters": [
+          {
+            "name": "slug",
+            "in": "path",
+            "description": "slug человека",
+            "required": true,
+            "schema": {
+              "type": "string"
+            },
+            "example": "denis-villeneuve"
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Сводка без своей оценки",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/RatingBrief"
+                }
+              }
+            }
+          },
+          "401": {
+            "description": "Нет токена",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          },
+          "404": {
+            "description": "Человека нет или он скрыт",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          }
+        },
+        "security": [
+          {
+            "bearer": []
+          }
+        ]
+      }
+    },
+    "/api/v1/social/people/{slug}/reaction": {
+      "put": {
+        "tags": [
+          "people"
+        ],
+        "summary": "Поставить реакцию человеку. Повторная та же ничего не меняет.",
+        "operationId": "put_person_reaction",
+        "parameters": [
+          {
+            "name": "slug",
+            "in": "path",
+            "description": "slug человека",
+            "required": true,
+            "schema": {
+              "type": "string"
+            },
+            "example": "denis-villeneuve"
+          }
+        ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/EmojiReaction"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "description": "Реакции с учётом своей",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/PersonReactions"
+                }
+              }
+            }
+          },
+          "400": {
+            "description": "Не эмодзи (`code`: `bad_emoji`)",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          },
+          "401": {
+            "description": "Нет токена",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          },
+          "404": {
+            "description": "Человека нет или он скрыт",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          },
+          "409": {
+            "description": "У человека уже 30 разных эмодзи (`reaction_limit`)",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          }
+        },
+        "security": [
+          {
+            "bearer": []
+          }
+        ]
+      },
+      "delete": {
+        "tags": [
+          "people"
+        ],
+        "summary": "Снять свою реакцию (с телом — эту, без тела — все свои) → реакции без неё.",
+        "operationId": "delete_person_reaction",
+        "parameters": [
+          {
+            "name": "slug",
+            "in": "path",
+            "description": "slug человека",
+            "required": true,
+            "schema": {
+              "type": "string"
+            },
+            "example": "denis-villeneuve"
+          }
+        ],
+        "requestBody": {
+          "description": "Какую снять; без тела — все свои",
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/DeleteReaction"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "description": "Реакции без снятой",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/PersonReactions"
+                }
+              }
+            }
+          },
+          "400": {
+            "description": "Не эмодзи (`code`: `bad_emoji`)",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          },
+          "401": {
+            "description": "Нет токена",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          },
+          "404": {
+            "description": "Человека нет или он скрыт",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          }
+        },
+        "security": [
+          {
+            "bearer": []
+          }
+        ]
+      }
+    },
     "/api/v1/social/posts/{id}": {
       "delete": {
         "tags": [
@@ -9038,6 +9337,59 @@
                 }
               }
             }
+          },
+          "401": {
+            "description": "Нет токена",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          }
+        },
+        "security": [
+          {
+            "bearer": []
+          }
+        ]
+      }
+    },
+    "/api/v1/social/users/me/state": {
+      "get": {
+        "tags": [
+          "users"
+        ],
+        "summary": "Всё моё одним ответом. С `If-None-Match` и той же версией — `304` без тела.",
+        "operationId": "get_my_state",
+        "parameters": [
+          {
+            "name": "If-None-Match",
+            "in": "header",
+            "description": "ETag прошлого ответа",
+            "required": false,
+            "schema": {
+              "type": [
+                "string",
+                "null"
+              ]
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Снимок; ETag — версия",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/MyState"
+                }
+              }
+            }
+          },
+          "304": {
+            "description": "Не изменился с версии из If-None-Match"
           },
           "401": {
             "description": "Нет токена",
@@ -11997,6 +12349,48 @@
           }
         }
       },
+      "EntityState": {
+        "type": "object",
+        "description": "Моё о произведении. Пустые поля не отдаются.",
+        "properties": {
+          "liked": {
+            "type": "boolean"
+          },
+          "mark": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "description": "`later` / `done`."
+          },
+          "note": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "description": "Своя заметка."
+          },
+          "rating": {
+            "type": [
+              "integer",
+              "null"
+            ],
+            "format": "int32",
+            "description": "Своя оценка 1–10 (из рецензии)."
+          },
+          "reactions": {
+            "type": "array",
+            "items": {
+              "type": "string"
+            },
+            "description": "Свои реакции-эмодзи."
+          },
+          "watching": {
+            "type": "boolean",
+            "description": "В интересах («Следить»)."
+          }
+        }
+      },
       "ErrorBody": {
         "type": "object",
         "description": "Тело любого ответа с ошибкой. Нужно для документации API.",
@@ -12511,6 +12905,64 @@
           },
           "kind": {
             "$ref": "#/components/schemas/MarkKind"
+          }
+        }
+      },
+      "MyState": {
+        "type": "object",
+        "description": "Снимок «моего».",
+        "required": [
+          "version",
+          "entities",
+          "people",
+          "tags",
+          "collections"
+        ],
+        "properties": {
+          "collections": {
+            "type": "object",
+            "description": "Свой голос за подборку по её id: `1` / `-1`.",
+            "additionalProperties": {
+              "type": "integer",
+              "format": "int32"
+            },
+            "propertyNames": {
+              "type": "string",
+              "format": "uuid"
+            }
+          },
+          "entities": {
+            "type": "object",
+            "description": "По slug произведения.",
+            "additionalProperties": {
+              "$ref": "#/components/schemas/EntityState"
+            },
+            "propertyNames": {
+              "type": "string"
+            }
+          },
+          "people": {
+            "type": "object",
+            "description": "По slug человека.",
+            "additionalProperties": {
+              "$ref": "#/components/schemas/PersonState"
+            },
+            "propertyNames": {
+              "type": "string"
+            }
+          },
+          "tags": {
+            "type": "array",
+            "items": {
+              "type": "string"
+            },
+            "description": "slug тегов в интересах."
+          },
+          "version": {
+            "type": "integer",
+            "format": "int64",
+            "description": "Версия снимка, она же `ETag`.",
+            "example": 42
           }
         }
       },
@@ -14191,6 +14643,36 @@
           }
         }
       },
+      "PersonRatingBody": {
+        "type": "object",
+        "description": "Своя оценка человека.",
+        "required": [
+          "rating"
+        ],
+        "properties": {
+          "rating": {
+            "type": "integer",
+            "format": "int32",
+            "description": "1–10.",
+            "example": 9
+          }
+        }
+      },
+      "PersonReactions": {
+        "type": "object",
+        "description": "Реакции человека после записи — уже с учётом своей.",
+        "required": [
+          "items"
+        ],
+        "properties": {
+          "items": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/ReactionItem"
+            }
+          }
+        }
+      },
       "PersonRef": {
         "type": "object",
         "description": "Человек каталога (автор, режиссёр, актёр) в чужих ответах: ссылка на его страницу.",
@@ -14217,6 +14699,39 @@
           "slug": {
             "type": "string",
             "example": "denis-villeneuve"
+          }
+        }
+      },
+      "PersonState": {
+        "type": "object",
+        "description": "Моё о человеке каталога. Пустые поля не отдаются.",
+        "properties": {
+          "liked": {
+            "type": "boolean"
+          },
+          "note": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "rating": {
+            "type": [
+              "integer",
+              "null"
+            ],
+            "format": "int32",
+            "description": "Своя оценка 1–10."
+          },
+          "reactions": {
+            "type": "array",
+            "items": {
+              "type": "string"
+            },
+            "description": "Свои реакции-эмодзи."
+          },
+          "watching": {
+            "type": "boolean"
           }
         }
       },

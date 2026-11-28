@@ -44,7 +44,34 @@ pub fn system(t: &Templates, book: &Book, progress: Option<f32>, summary: &str) 
     if let Some(year) = book.year {
         about.push_str(&format!(", {year}"));
     }
-    let mut s = t.render(templates::SYSTEM, &[("about", &about)]);
+    system_about(t, &about, progress, summary)
+}
+
+/// Системный промпт о человеке: имя (оригинальное), год рождения.
+pub fn system_person(t: &Templates, person: &Person, summary: &str) -> String {
+    let mut about = person.name.clone();
+    if let Some(original) = person
+        .original_name
+        .as_deref()
+        .filter(|o| *o != person.name)
+    {
+        about.push_str(&format!(" ({original})"));
+    }
+    if let Some(year) = person.birth_year {
+        about.push_str(&format!(", род. {year}"));
+    }
+    system_about(t, &about, None, summary)
+}
+
+/// Человек для промпта.
+pub struct Person {
+    pub name: String,
+    pub original_name: Option<String>,
+    pub birth_year: Option<i32>,
+}
+
+fn system_about(t: &Templates, about: &str, progress: Option<f32>, summary: &str) -> String {
+    let mut s = t.render(templates::SYSTEM, &[("about", about)]);
     match progress {
         Some(p) if p < 0.98 => {
             let percent = ((p * 100.0).round() as i32).to_string();

@@ -992,6 +992,22 @@ CHECK (1..65535)` — место в общем списке (1 — первое)
 `set_updated_at()`). Одна таблица на любые сущности: книги — первый шаг. Пишут `nexus books ranks`
 и `PUT /admin/books/ranks` (замена целиком в одной транзакции); читает слой Б.
 
+### `ai_threads` / `ai_messages` ✅ — обсуждения с ИИ (книги и люди)
+Миграции `20261215100000_catalog_ai_tutor.sql` (книги) и `20261223100000_catalog_ai_threads_people.sql`
+(2026-11-28: `entity_id` стал NULL, добавлен `person_id uuid` FK → `people` ON DELETE CASCADE,
+CHECK `ai_threads_one_target` — `num_nonnulls(entity_id, person_id) = 1`, частичный индекс
+`ai_threads_person_idx (user_id, person_id, updated_at DESC) WHERE person_id IS NOT NULL`).
+Обсуждения только свои, на своём ключе ИИ пользователя (`user_ai_providers`). Промпты для человека —
+область `person` в `ai_prompts`: свои встроенные тексты (`templates::PERSON_BUILTINS` — системный
+и сжатие), общий `default` к ней не применяется (он про произведения).
+
+Эндпоинты (`/api/v1/catalog`, user): `GET/POST /books/{slug}/tutor`, `GET/POST /people/{slug}/tutor`
+(свои обсуждения человека / начать → 201 `AiThread`; 404 — человека нет; 409 — больше 500
+обсуждений), `GET /me/tutor` (`Page<AiThreadWithEntity>`), `GET/DELETE /tutor/{id}`,
+`POST /tutor/{id}/messages` (SSE). В `AiThreadWithEntity` и `AiThreadDetail` поля `entity`
+(книга) и `person` (`PersonRef`) — одно из них `null` (2026-11-28; раньше `entity` было всегда).
+Админка промптов (`/admin/ai/prompts`): `scopes` включает `person`.
+
 ### `catalog_ai_providers` ✅ — провайдеры ИИ (2026-11-19)
 Миграция `20261210100000_catalog_ai_providers.sql` (+ `CREATE EXTENSION pgcrypto`). Настройки ИИ для служебных задач (разметка книг `books_llm.py`, дальше — другие).
 | Колонка | Тип | Примечание |
@@ -1017,7 +1033,7 @@ CHECK (1..65535)` — место в общем списке (1 — первое)
 
 | Что | Где | Назначение |
 |---|---|---|
-| `PersonLikes` (реализует **`social`**: `PgPersonLikes`) | `shared::directory`, `state.person_likes` | Лайки людей наоборот — `catalog` читает чужие данные: `counts(ids)` и `mine(user, ids)` для `likes_count` и `liked` в `PersonDetail`. Таблица `person_likes` принадлежит `social`, JOIN к ней из каталога был бы нарушением границ |
+| `PersonLikes` (реализует **`social`**: `PgPersonLikes`) | `shared::directory`, `state.person_likes` | Лайки людей наоборот — `catalog` читает чужие данные: `counts(ids)`, `mine(user, ids)`, `ratings(ids)` и `reactions(ids)` для `likes_count`, `liked`, `rating` и `reactions` (`[{emoji, count}]`, по убыванию; 2026-11-28) в `PersonDetail`. Таблица `person_likes` принадлежит `social`, JOIN к ней из каталога был бы нарушением границ |
 | `UserRatings` (реализует **`social`**: `PgUserRatings`) | `shared::directory`, `state.user_ratings` | Свои оценки зрителя: `mine(user, entity_ids)` → `HashMap<Uuid, i16>` (рецензии без оценки не считаются). Нужен таблеткам сезонов в шапке сериала: на каждой сразу `9.5 ★ · 6 серий` и своя оценка, второго запроса к `social` нет. Таблица `reviews` принадлежит `social` — JOIN к ней из каталога был бы нарушением границ |
 | `StudioDirectory` (реализует `catalog`: `PgStudioDirectory`) | `shared::directory`, `state.studios` | Студии для других модулей: `by_slug`, `by_ids` → `StudioRef` `{id, slug, name, logo_url}`. Скрытых студий нет, поэтому фильтра видимости тоже нет. По нему `social` держит комментарии к странице студии |
 | `EntityDirectory` (реализует `catalog`: `PgEntityDirectory`) | `shared::directory`, `state.entities` | `social`/другие читают сущности без JOIN к `entities`. `by_slug`, `by_slugs` — только активные (адрес пришёл с сайта: скрытая → 404), `by_ids` — все (уже сохранённое: коллекции, ленты, интересы не теряют элементы); `overviews(ids)` — краткие описания (`entities.description` без HTML, до 1000 символов по границе предложения или слова, `catalog::directory::overview`) одним запросом — для детали коллекции; `kind_counts(ids)` → `HashMap<String, i64>` — сколько сущностей каждого типа (`movie`, `series`, `book`, `game`) среди переданных, одним `GROUP BY kind`: разрез аналитики профиля в `social` без JOIN к `entities` |
@@ -2188,7 +2204,7 @@ JSON-тела (400, экстрактор `shared::extract::JsonBody`).
 | GET | `/entities/{slug}/neighbors` | Соседи работы в той же выдаче, что `GET /search` (2026-11-02): те же фильтры и `sort` (`limit`/`offset` игнорируются) → `{prev, next}` — `EntitySummary` или `null` на краю ряда. Работы нет в этой выдаче — оба `null`, а не 404. `sort=random` — 400. Позиции и длины ряда нет ([«Соседи работы»](#поиск-meilisearch-)) |
 | GET | `/entities/{slug}/similar` | Похожие активные (Meilisearch: тот же тип, хотя бы один общий тег, по баллу «Рекомендуемые», затем новее): `?limit=` 1–24 (по умолчанию 12) → `Page<EntitySummary>` ([«Похожие»](#похожие-)); у скрытой — 404; 503 — Meilisearch недоступен |
 | GET | `/people` | Список публичных людей по алфавиту (с активной работой или без работ), `q` — подстрока в имени |
-| GET | `/people/{slug}` | Человек и его работы в активных сущностях, новые сверху. Из PostgreSQL. Отдаёт `photo_url` (главное) и `photos: [{url, position}]` — галерею в порядке админки. Все работы скрыты — 404; админу — 200 со всеми работами |
+| GET | `/people/{slug}` | Человек и его работы в активных сущностях, новые сверху. Из PostgreSQL. Отдаёт `photo_url` (главное) и `photos: [{url, position}]` — галерею в порядке админки. Все работы скрыты — 404; админу — 200 со всеми работами. Плюс `likes_count`, `liked`, `rating` `{average, count}` — средняя оценка самого человека (social, `PersonLikes::ratings`) и `entity_ratings` `{slug: {average, count}}` — оценки Кассандра работ из `credits` по своей `entity_ratings` (только с `count > 0`): страница статическая, без запроса к `/social/ratings` (2026-11-28) |
 | GET | `/tags` | Все теги с `kind`, `description`, `entities_count` (активных сущностей) и `by_kind` — разбивкой счётчика по типу работы (`{"movie": 11800, "book": 2}`, типы без работ не отдаются, сумма = `entities_count`); без пагинации (тегов немного). `?kind=genre\|tag` — только жанры или только теги; `?entity_kind=movie\|series\|book\|game\|painting` — только теги с активными работами этого типа (вкладки разделов на `/tags`; `kind` здесь занят видом тега, поэтому тип работы — отдельный параметр). 400 — неизвестный `kind` или `entity_kind` |
 | GET | `/tags/{slug}` | Тег: `id`, `slug`, `name`, `kind`, `description`, `entities_count`, `by_kind`; нет — 404 |
 | GET | `/banners?path=` / `/banners?page=` | Баннеры страницы сайта. `path` — путь страницы (`/films/dune-2021`; query и `#` отбрасываются, хвостовой `/` тоже; должен начинаться с `/`, ≤ 2048); `page` (совместимость: `home`→`/`, `films`→`/films`, `series`, `books`, `games`, `paintings`, `people`). Возвращает `is_active`, сейчас в окне `starts_at`/`ends_at` (пустая граница — открыта), у которых совпал хотя бы один target (`all` — только главные страницы разделов `/`, `/films`, `/series`, `/books`, `/games`, `/paintings`, `/people` после нормализации пути; `page`, соответствующий пути: `/`→home, `/films`→films, …, точное совпадение; `path`-шаблон: `*` — любая последовательность символов, `/x/*` совпадает и с `/x`) и не совпал ни один `exclude_paths`; на `/admin` и `/admin/*` — всегда `[]`. Порядок `priority desc`, `position`, `created_at`; до 20, без пагинации → `[Banner]` (`id`, `page` — первый `targets[].page` или `null`, переходный период; `kind`, `title`, `subtitle`, `image_url`, `link_url`, `content_html`, `custom_html`, `slides`, `buttons`, `theme`, `targets`, `exclude_paths`, `priority`, `position`, `is_active`, `starts_at`, `ends_at`, `created_at`, `updated_at`). Заголовок `Cache-Control: public, max-age=60`. Публичный. 400 `validation` + `field` — нет ни `path`, ни `page`, неизвестная `page`, `path` не с `/` |

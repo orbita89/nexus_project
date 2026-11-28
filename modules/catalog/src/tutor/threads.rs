@@ -1,4 +1,4 @@
-//! Обсуждения книги с ИИ (`ai_threads`, `ai_messages`): только свои, только вошедшим.
+//! Обсуждения с ИИ книги или человека каталога (`ai_threads`, `ai_messages`): только свои, только вошедшим.
 //!
 //! Вопрос — `POST /tutor/{id}/messages`, ответ — потоком (SSE): события `delta` (кусок текста),
 //! `done` (ответ сохранён) или `error`. Ответ сохраняется, даже если читатель закрыл вкладку.
@@ -14,7 +14,7 @@ use chrono::{DateTime, Utc};
 use futures_util::Stream;
 use serde::{Deserialize, Serialize};
 use serde_json::json;
-use shared::directory::EntityRef;
+use shared::directory::{EntityRef, PersonRef};
 use shared::error::ErrorBody;
 use shared::extract::{JsonBody, Path, Query};
 use shared::pagination::{page_bounds, Page};
@@ -24,9 +24,9 @@ use utoipa::{IntoParams, ToSchema};
 use uuid::Uuid;
 
 use super::llm;
-use super::prompt::{self, Book, Stored};
+use super::prompt::{self, Book, Person, Stored};
 use super::providers;
-use super::templates::Templates;
+use super::templates::{self, Templates};
 
 /// Обсуждений одного читателя — не больше (защита от мусора).
 const MAX_THREADS: i64 = 500;
@@ -49,10 +49,13 @@ pub struct AiThread {
 const THREAD_COLUMNS: &str =
     "id, title, messages_count, tokens_in, tokens_out, created_at, updated_at";
 
-/// Обсуждение в своём списке (профиль): то же плюс книга.
+/// Обсуждение в своём списке (профиль): то же плюс его цель — книга или человек.
 #[derive(Debug, Serialize, ToSchema)]
 pub struct AiThreadWithEntity {
-    pub entity: EntityRef,
+    /// Книга; `null` — обсуждение человека.
+    pub entity: Option<EntityRef>,
+    /// Человек каталога; `null` — обсуждение книги.
+    pub person: Option<PersonRef>,
     #[serde(flatten)]
     pub thread: AiThread,
 }
@@ -69,10 +72,13 @@ pub struct AiMessage {
     pub created_at: DateTime<Utc>,
 }
 
-/// Обсуждение целиком: книга и все сообщения.
+/// Обсуждение целиком: цель (книга или человек) и все сообщения.
 #[derive(Debug, Serialize, ToSchema)]
 pub struct AiThreadDetail {
-    pub entity: EntityRef,
+    /// Книга; `null` — обсуждение человека.
+    pub entity: Option<EntityRef>,
+    /// Человек каталога; `null` — обсуждение книги.
+    pub person: Option<PersonRef>,
     #[serde(flatten)]
     pub thread: AiThread,
     pub messages: Vec<AiMessage>,
@@ -146,31 +152,73 @@ async fn book_by_id(
     })
 }
 
-async fn entity_ref(state: &AppState, id: Uuid) -> AppResult<EntityRef> {
-    state
-        .entities
-        .by_ids(&[id])
-        .await?
-        .remove(&id)
-        .ok_or(AppError::NotFound)
+/// Человек для обсуждения: id и то, что нужно промпту.
+async fn person(state: &AppState, slug: &str) -> AppResult<(Uuid, Person)> {
+    let row: Option<(Uuid, String, Option<String>, Option<i32>)> = sqlx::query_as(
+        "SELECT id, full_name, original_name, extract(year FROM birth_date)::int
+         FROM people WHERE slug = $1",
+    )
+    .bind(slug)
+    .fetch_optional(&state.db)
+    .await?;
+    let (id, name, original_name, birth_year) = row.ok_or(AppError::NotFound)?;
+    Ok((
+        id,
+        Person {
+            name,
+            original_name,
+            birth_year,
+        },
+    ))
 }
 
-/// Своё обсуждение и его книга (`entity_id`, summary, summarized).
+/// Цель обсуждения: ровно одно из двух (CHECK `ai_threads_one_target`).
+#[derive(Debug, Clone, Copy, sqlx::FromRow)]
+struct Target {
+    entity_id: Option<Uuid>,
+    person_id: Option<Uuid>,
+}
+
+/// Книги и люди обсуждений — справочниками, по запросу на вид.
+async fn target_refs(
+    state: &AppState,
+    targets: &[Target],
+) -> AppResult<(
+    std::collections::HashMap<Uuid, EntityRef>,
+    std::collections::HashMap<Uuid, PersonRef>,
+)> {
+    let entity_ids: Vec<Uuid> = targets.iter().filter_map(|t| t.entity_id).collect();
+    let person_ids: Vec<Uuid> = targets.iter().filter_map(|t| t.person_id).collect();
+    let entities = if entity_ids.is_empty() {
+        Default::default()
+    } else {
+        state.entities.by_ids(&entity_ids).await?
+    };
+    let people = if person_ids.is_empty() {
+        Default::default()
+    } else {
+        state.people.by_ids(&person_ids).await?
+    };
+    Ok((entities, people))
+}
+
+/// Своё обсуждение и его цель, summary, summarized.
 async fn own_thread(
     state: &AppState,
     user: Uuid,
     id: Uuid,
-) -> AppResult<(AiThread, Uuid, String, i32)> {
+) -> AppResult<(AiThread, Target, String, i32)> {
     #[derive(sqlx::FromRow)]
     struct Row {
         #[sqlx(flatten)]
         thread: AiThread,
-        entity_id: Uuid,
+        #[sqlx(flatten)]
+        target: Target,
         summary: String,
         summarized: i32,
     }
     let row: Option<Row> = sqlx::query_as(&format!(
-        "SELECT {THREAD_COLUMNS}, entity_id, summary, summarized
+        "SELECT {THREAD_COLUMNS}, entity_id, person_id, summary, summarized
          FROM ai_threads WHERE id = $1 AND user_id = $2"
     ))
     .bind(id)
@@ -178,7 +226,40 @@ async fn own_thread(
     .fetch_optional(&state.db)
     .await?;
     let row = row.ok_or(AppError::NotFound)?;
-    Ok((row.thread, row.entity_id, row.summary, row.summarized))
+    Ok((row.thread, row.target, row.summary, row.summarized))
+}
+
+/// Новое обсуждение цели; не больше [`MAX_THREADS`] у пользователя.
+async fn insert_thread(
+    state: &AppState,
+    user: Uuid,
+    target: Target,
+    title: Option<&str>,
+) -> AppResult<AiThread> {
+    let count: i64 = sqlx::query_scalar("SELECT count(*) FROM ai_threads WHERE user_id = $1")
+        .bind(user)
+        .fetch_one(&state.db)
+        .await?;
+    if count >= MAX_THREADS {
+        return Err(AppError::Conflict(format!(
+            "не больше {MAX_THREADS} обсуждений — удалите старые в профиле"
+        )));
+    }
+    let title = title
+        .map(str::trim)
+        .filter(|t| !t.is_empty())
+        .map(|t| prompt::clip(t, 200))
+        .unwrap_or_else(|| "Обсуждение".into());
+    Ok(sqlx::query_as(&format!(
+        "INSERT INTO ai_threads (user_id, entity_id, person_id, title) VALUES ($1, $2, $3, $4)
+         RETURNING {THREAD_COLUMNS}"
+    ))
+    .bind(user)
+    .bind(target.entity_id)
+    .bind(target.person_id)
+    .bind(&title)
+    .fetch_one(&state.db)
+    .await?)
 }
 
 /// Свои обсуждения книги, свежие сверху.
@@ -229,31 +310,67 @@ pub async fn create(
     JsonBody(req): JsonBody<CreateAiThread>,
 ) -> AppResult<(StatusCode, Json<AiThread>)> {
     let info = book(&state, &slug).await?;
-    let count: i64 = sqlx::query_scalar("SELECT count(*) FROM ai_threads WHERE user_id = $1")
-        .bind(user.id)
-        .fetch_one(&state.db)
-        .await?;
-    if count >= MAX_THREADS {
-        return Err(AppError::Conflict(format!(
-            "не больше {MAX_THREADS} обсуждений — удалите старые в профиле"
-        )));
-    }
-    let title = req
-        .title
-        .as_deref()
-        .map(str::trim)
-        .filter(|t| !t.is_empty())
-        .map(|t| prompt::clip(t, 200))
-        .unwrap_or_else(|| "Обсуждение".into());
-    let row = sqlx::query_as(&format!(
-        "INSERT INTO ai_threads (user_id, entity_id, title) VALUES ($1, $2, $3)
-         RETURNING {THREAD_COLUMNS}"
+    let target = Target {
+        entity_id: Some(info.id),
+        person_id: None,
+    };
+    let row = insert_thread(&state, user.id, target, req.title.as_deref()).await?;
+    Ok((StatusCode::CREATED, Json(row)))
+}
+
+/// Свои обсуждения человека, свежие сверху.
+#[utoipa::path(
+    get, operation_id = "list_person_ai_threads", path = "/people/{slug}/tutor", tag = "ai-tutor",
+    security(("bearer" = [])),
+    params(("slug" = String, Path, description = "slug человека", example = "denis-villeneuve")),
+    responses(
+        (status = 200, body = Vec<AiThread>),
+        (status = 401, description = "Нет токена", body = ErrorBody),
+        (status = 404, description = "Человек не найден", body = ErrorBody),
+    )
+)]
+pub async fn list_person(
+    State(state): State<AppState>,
+    user: AuthUser,
+    Path(slug): Path<String>,
+) -> AppResult<Json<Vec<AiThread>>> {
+    let (id, _) = person(&state, &slug).await?;
+    let rows = sqlx::query_as(&format!(
+        "SELECT {THREAD_COLUMNS} FROM ai_threads WHERE user_id = $1 AND person_id = $2
+         ORDER BY updated_at DESC LIMIT 100"
     ))
     .bind(user.id)
-    .bind(info.id)
-    .bind(&title)
-    .fetch_one(&state.db)
+    .bind(id)
+    .fetch_all(&state.db)
     .await?;
+    Ok(Json(rows))
+}
+
+/// Начать обсуждение человека.
+#[utoipa::path(
+    post, operation_id = "create_person_ai_thread", path = "/people/{slug}/tutor", tag = "ai-tutor",
+    security(("bearer" = [])),
+    params(("slug" = String, Path, description = "slug человека", example = "denis-villeneuve")),
+    request_body = CreateAiThread,
+    responses(
+        (status = 201, body = AiThread),
+        (status = 401, description = "Нет токена", body = ErrorBody),
+        (status = 404, description = "Человек не найден", body = ErrorBody),
+        (status = 409, description = "Слишком много обсуждений", body = ErrorBody),
+    )
+)]
+pub async fn create_person(
+    State(state): State<AppState>,
+    user: AuthUser,
+    Path(slug): Path<String>,
+    JsonBody(req): JsonBody<CreateAiThread>,
+) -> AppResult<(StatusCode, Json<AiThread>)> {
+    let (id, _) = person(&state, &slug).await?;
+    let target = Target {
+        entity_id: None,
+        person_id: Some(id),
+    };
+    let row = insert_thread(&state, user.id, target, req.title.as_deref()).await?;
     Ok((StatusCode::CREATED, Json(row)))
 }
 
@@ -277,14 +394,15 @@ pub async fn list_own(
     struct Row {
         #[sqlx(flatten)]
         thread: AiThread,
-        entity_id: Uuid,
+        #[sqlx(flatten)]
+        target: Target,
     }
     let total: i64 = sqlx::query_scalar("SELECT count(*) FROM ai_threads WHERE user_id = $1")
         .bind(user.id)
         .fetch_one(&state.db)
         .await?;
     let rows: Vec<Row> = sqlx::query_as(&format!(
-        "SELECT {THREAD_COLUMNS}, entity_id FROM ai_threads WHERE user_id = $1
+        "SELECT {THREAD_COLUMNS}, entity_id, person_id FROM ai_threads WHERE user_id = $1
          ORDER BY updated_at DESC, id LIMIT $2 OFFSET $3"
     ))
     .bind(user.id)
@@ -292,13 +410,17 @@ pub async fn list_own(
     .bind(offset)
     .fetch_all(&state.db)
     .await?;
-    let ids: Vec<Uuid> = rows.iter().map(|r| r.entity_id).collect();
-    let entities = state.entities.by_ids(&ids).await?;
+    let targets: Vec<Target> = rows.iter().map(|r| r.target).collect();
+    let (entities, people) = target_refs(&state, &targets).await?;
+    // Скрытую книгу или удалённого человека справочник не вернёт — такое обсуждение не показываем.
     let items = rows
         .into_iter()
         .filter_map(|r| {
-            Some(AiThreadWithEntity {
-                entity: entities.get(&r.entity_id)?.clone(),
+            let entity = r.target.entity_id.and_then(|id| entities.get(&id).cloned());
+            let person = r.target.person_id.and_then(|id| people.get(&id).cloned());
+            (entity.is_some() || person.is_some()).then_some(AiThreadWithEntity {
+                entity,
+                person,
                 thread: r.thread,
             })
         })
@@ -327,7 +449,7 @@ pub async fn get(
     user: AuthUser,
     Path(id): Path<Uuid>,
 ) -> AppResult<Json<AiThreadDetail>> {
-    let (thread, entity_id, _, _) = own_thread(&state, user.id, id).await?;
+    let (thread, target, _, _) = own_thread(&state, user.id, id).await?;
     let messages = sqlx::query_as(
         "SELECT id, role, content, quote, chapter, created_at FROM ai_messages
          WHERE thread_id = $1 ORDER BY created_at, id",
@@ -335,8 +457,15 @@ pub async fn get(
     .bind(id)
     .fetch_all(&state.db)
     .await?;
+    let (mut entities, mut people) = target_refs(&state, &[target]).await?;
+    let entity = target.entity_id.and_then(|id| entities.remove(&id));
+    let person = target.person_id.and_then(|id| people.remove(&id));
+    if entity.is_none() && person.is_none() {
+        return Err(AppError::NotFound);
+    }
     Ok(Json(AiThreadDetail {
-        entity: entity_ref(&state, entity_id).await?,
+        entity,
+        person,
         thread,
         messages,
     }))
@@ -416,20 +545,47 @@ pub async fn send(
         .filter(|c| !c.is_empty())
         .map(|c| prompt::clip(c, 299));
 
-    let (thread, entity_id, summary, summarized) = own_thread(&state, user.id, id).await?;
+    let (thread, target, summary, summarized) = own_thread(&state, user.id, id).await?;
     if thread.messages_count >= MAX_MESSAGES {
         return Err(AppError::Conflict(
             "обсуждение слишком длинное — начните новое".into(),
         ));
     }
     let provider = providers::resolve(&state, user.id, req.provider_id).await?;
-    let (title, year): (String, Option<i32>) = sqlx::query_as(
-        "SELECT title, extract(year FROM release_date)::int FROM entities WHERE id = $1",
-    )
-    .bind(entity_id)
-    .fetch_one(&state.db)
-    .await?;
-    let info = book_by_id(&state, entity_id, title, year).await?;
+    // Тексты промптов — из админки (область типа или `person`), иначе встроенные.
+    let (templates, system) = match (target.entity_id, target.person_id) {
+        (Some(entity_id), _) => {
+            let (title, year): (String, Option<i32>) = sqlx::query_as(
+                "SELECT title, extract(year FROM release_date)::int FROM entities WHERE id = $1",
+            )
+            .bind(entity_id)
+            .fetch_one(&state.db)
+            .await?;
+            let info = book_by_id(&state, entity_id, title, year).await?;
+            let templates = Templates::load(&state.db, "book").await?;
+            let system = prompt::system(&templates, &info.book, req.fraction, &summary);
+            (templates, system)
+        }
+        (None, Some(person_id)) => {
+            let (name, original_name, birth_year): (String, Option<String>, Option<i32>) =
+                sqlx::query_as(
+                    "SELECT full_name, original_name, extract(year FROM birth_date)::int
+                     FROM people WHERE id = $1",
+                )
+                .bind(person_id)
+                .fetch_one(&state.db)
+                .await?;
+            let person = Person {
+                name,
+                original_name,
+                birth_year,
+            };
+            let templates = Templates::load(&state.db, templates::PERSON_SCOPE).await?;
+            let system = prompt::system_person(&templates, &person, &summary);
+            (templates, system)
+        }
+        (None, None) => return Err(AppError::NotFound),
+    };
 
     // История — только окно последних реплик: остальное уже в summary.
     let mut history: Vec<Stored> =
@@ -479,9 +635,6 @@ pub async fn send(
         quote,
         chapter,
     });
-    // Тексты промптов — из админки (для книг), иначе встроенные.
-    let templates = Templates::load(&state.db, "book").await?;
-    let system = prompt::system(&templates, &info.book, req.fraction, &summary);
     let turns = prompt::window(&templates, &history);
     let messages_after = thread.messages_count + 1;
 

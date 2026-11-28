@@ -293,7 +293,7 @@ pub trait StudioDirectory: Send + Sync {
     async fn by_ids(&self, ids: &[Uuid]) -> AppResult<HashMap<Uuid, StudioRef>>;
 }
 
-/// Лайки людей каталога. Реализует `social` (таблица его), читает `catalog`: кнопка
+/// Лайки и оценки людей каталога. Реализует `social` (таблица его), читает `catalog`: кнопка
 /// «Нравится» на странице человека рисуется из самой страницы, без второго запроса.
 #[async_trait]
 pub trait PersonLikes: Send + Sync {
@@ -301,6 +301,12 @@ pub trait PersonLikes: Send + Sync {
     async fn counts(&self, person_ids: &[Uuid]) -> AppResult<HashMap<Uuid, i64>>;
     /// Кого из переданных лайкнул этот пользователь.
     async fn mine(&self, user_id: Uuid, person_ids: &[Uuid]) -> AppResult<HashSet<Uuid>>;
+    /// Средняя оценка людей (`person_ratings`, 1–10); людей без оценок в ответе нет. Каталог
+    /// кладёт её в страницу человека — она статическая, отдельного запроса за сводкой нет.
+    async fn ratings(&self, person_ids: &[Uuid]) -> AppResult<HashMap<Uuid, RatingStats>>;
+    /// Реакции-эмодзи на людей (`person_reactions`): по убыванию числа, при равенстве — какая
+    /// появилась раньше. Людей без реакций в ответе нет. Тоже для статической страницы.
+    async fn reactions(&self, person_ids: &[Uuid]) -> AppResult<HashMap<Uuid, Vec<(String, i64)>>>;
 }
 
 /// Свои оценки пользователя. Реализует `social` (рецензии его), читает `catalog`: на таблетке

@@ -3,7 +3,7 @@
 //! `catalog` — не переносит в архив сущности с пользовательскими данными и не удаляет людей,
 //! нужных пользователям.
 
-use shared::directory::{async_trait, InterestDirectory, PersonLikes, UserRatings};
+use shared::directory::{async_trait, InterestDirectory, PersonLikes, RatingStats, UserRatings};
 use shared::AppResult;
 use sqlx::PgPool;
 use std::collections::{HashMap, HashSet};
@@ -104,7 +104,8 @@ impl InterestDirectory for PgInterestDirectory {
     }
 }
 
-/// Лайки людей каталога для `catalog` (`shared::directory::PersonLikes`): таблица `person_likes`
+/// Лайки и оценки людей каталога для `catalog` (`shared::directory::PersonLikes`): таблицы
+/// `person_likes`, `person_ratings`
 /// наша, страница человека — его.
 pub struct PgPersonLikes {
     db: PgPool,
@@ -145,6 +146,51 @@ impl PersonLikes for PgPersonLikes {
         .await?
         .into_iter()
         .collect())
+    }
+
+    async fn ratings(&self, person_ids: &[Uuid]) -> AppResult<HashMap<Uuid, RatingStats>> {
+        if person_ids.is_empty() {
+            return Ok(HashMap::new());
+        }
+        let rows: Vec<(Uuid, f64, i64)> = sqlx::query_as(
+            "SELECT person_id, round(avg(rating), 1)::float8, count(*) FROM person_ratings
+             WHERE person_id = ANY($1) GROUP BY person_id",
+        )
+        .bind(person_ids)
+        .fetch_all(&self.db)
+        .await?;
+        Ok(rows
+            .into_iter()
+            .map(|(id, average, count)| {
+                (
+                    id,
+                    RatingStats {
+                        average: Some(average),
+                        count,
+                    },
+                )
+            })
+            .collect())
+    }
+
+    async fn reactions(&self, person_ids: &[Uuid]) -> AppResult<HashMap<Uuid, Vec<(String, i64)>>> {
+        if person_ids.is_empty() {
+            return Ok(HashMap::new());
+        }
+        let rows: Vec<(Uuid, String, i64)> = sqlx::query_as(
+            "SELECT person_id, emoji, count(*) FROM person_reactions
+              WHERE person_id = ANY($1)
+              GROUP BY person_id, emoji
+              ORDER BY person_id, count(*) DESC, min(created_at), emoji",
+        )
+        .bind(person_ids)
+        .fetch_all(&self.db)
+        .await?;
+        let mut out: HashMap<Uuid, Vec<(String, i64)>> = HashMap::new();
+        for (id, emoji, count) in rows {
+            out.entry(id).or_default().push((emoji, count));
+        }
+        Ok(out)
     }
 }
 

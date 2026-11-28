@@ -2,8 +2,8 @@
 
 use crate::entities::like_pattern;
 use crate::models::{
-    page_bounds, ListPeopleQuery, Page, Person, PersonCreditRow, PersonDetail, PersonSummary,
-    ENTITY_SUMMARY_COLUMNS, PERSON_COLUMNS, VISIBLE,
+    page_bounds, ListPeopleQuery, Page, Person, PersonCreditRow, PersonDetail, PersonReactionCount,
+    PersonSummary, RatingBrief, ENTITY_SUMMARY_COLUMNS, PERSON_COLUMNS, VISIBLE,
 };
 use axum::extract::State;
 use axum::Json;
@@ -124,6 +124,34 @@ async fn detail(
             .await?
             .contains(&person.id),
     };
+    let rating = state
+        .person_likes
+        .ratings(&ids)
+        .await?
+        .remove(&person.id)
+        .map(|r| RatingBrief {
+            average: r.average,
+            count: r.count,
+        })
+        .unwrap_or_default();
+    let reactions = state
+        .person_likes
+        .reactions(&ids)
+        .await?
+        .remove(&person.id)
+        .unwrap_or_default()
+        .into_iter()
+        .map(|(emoji, count)| PersonReactionCount { emoji, count })
+        .collect();
+    // Оценки работ — своя таблица каталога (копия сводок social), одним запросом.
+    let entity_ids: Vec<Uuid> = rows.iter().map(|r| r.entity.id).collect();
+    let entity_ratings: Vec<(String, Option<f64>, i64)> = sqlx::query_as(
+        "SELECT e.slug, r.average, r.count FROM entity_ratings r JOIN entities e ON e.id = r.entity_id
+         WHERE r.entity_id = ANY($1) AND r.count > 0",
+    )
+    .bind(&entity_ids)
+    .fetch_all(db)
+    .await?;
     let awards = crate::awards::person_awards(db, &ids)
         .await?
         .remove(&person.id)
@@ -134,5 +162,11 @@ async fn detail(
         awards,
         likes_count,
         liked,
+        rating,
+        entity_ratings: entity_ratings
+            .into_iter()
+            .map(|(slug, average, count)| (slug, RatingBrief { average, count }))
+            .collect(),
+        reactions,
     })
 }

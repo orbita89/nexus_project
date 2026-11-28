@@ -133,6 +133,10 @@ pub fn router() -> OpenApiRouter<AppState> {
         .routes(routes!(tutor::providers::update, tutor::providers::delete))
         .routes(routes!(tutor::providers::test))
         .routes(routes!(tutor::threads::list_book, tutor::threads::create))
+        .routes(routes!(
+            tutor::threads::list_person,
+            tutor::threads::create_person
+        ))
         .routes(routes!(tutor::threads::list_own))
         .routes(routes!(tutor::threads::get, tutor::threads::delete))
         .routes(routes!(tutor::threads::send))

@@ -6,7 +6,7 @@
 //! - `templates` — тексты промптов: встроенные и правки из админки (`/admin/ai/prompts`);
 //! - `llm` — вызов OpenAI-совместимого API или Anthropic.
 //!
-//! Только вошедшим; пока только книги (`kind = 'book'`).
+//! Только вошедшим; книги (`kind = 'book'`) и люди каталога (`/people/{slug}/tutor`).
 
 mod llm;
 pub mod prompt;

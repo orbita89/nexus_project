@@ -5345,3 +5345,260 @@ async fn collections_search(pool: PgPool) {
     assert_eq!(ctx.get_public("/collections?q=космос").await["total"], 1);
     let _ = std::fs::remove_dir_all(&dir);
 }
+
+/// Оценки людям: 1–10, повторная — правка, снятие; средняя — в карточке человека каталога.
+#[sqlx::test(migrator = "nexus::MIGRATOR", fixtures("catalog"))]
+async fn person_ratings_and_summary_in_card(pool: PgPool) {
+    let ctx = Ctx::new(pool);
+    let alice = ctx.user("alice").await;
+    let bob = ctx.user("bob").await;
+    let path = "/people/denis-villeneuve/rating";
+
+    ctx.expect(
+        StatusCode::UNAUTHORIZED,
+        Method::PUT,
+        path,
+        Some(json!({ "rating": 9 })),
+        None,
+    )
+    .await;
+    ctx.expect(
+        StatusCode::BAD_REQUEST,
+        Method::PUT,
+        path,
+        Some(json!({ "rating": 11 })),
+        Some(&alice),
+    )
+    .await;
+    ctx.expect(
+        StatusCode::NOT_FOUND,
+        Method::PUT,
+        "/people/nobody-here/rating",
+        Some(json!({ "rating": 5 })),
+        Some(&alice),
+    )
+    .await;
+
+    let sum = ctx
+        .expect(
+            StatusCode::OK,
+            Method::PUT,
+            path,
+            Some(json!({ "rating": 9 })),
+            Some(&alice),
+        )
+        .await;
+    assert_eq!(sum, json!({ "average": 9.0, "count": 1 }));
+    // Повторная — правка, а не вторая оценка.
+    ctx.expect(
+        StatusCode::OK,
+        Method::PUT,
+        path,
+        Some(json!({ "rating": 7 })),
+        Some(&alice),
+    )
+    .await;
+    let sum = ctx
+        .expect(
+            StatusCode::OK,
+            Method::PUT,
+            path,
+            Some(json!({ "rating": 8 })),
+            Some(&bob),
+        )
+        .await;
+    assert_eq!(sum, json!({ "average": 7.5, "count": 2 }));
+
+    let person = ctx
+        .get_ok_at("/api/v1/catalog/people/denis-villeneuve", None)
+        .await;
+    assert_eq!(person["rating"], json!({ "average": 7.5, "count": 2 }));
+    assert!(person["entity_ratings"].is_object());
+
+    let sum = ctx
+        .expect(StatusCode::OK, Method::DELETE, path, None, Some(&bob))
+        .await;
+    assert_eq!(sum, json!({ "average": 7.0, "count": 1 }));
+}
+
+/// Реакции на человека: любые эмодзи, ответ — счётчики с «моей», счётчики — в карточке человека
+/// (она статическая), свои — в снимке «моего».
+#[sqlx::test(migrator = "nexus::MIGRATOR", fixtures("catalog"))]
+async fn person_reactions_in_card_and_state(pool: PgPool) {
+    let ctx = Ctx::new(pool);
+    let alice = ctx.user("alice").await;
+    let bob = ctx.user("bob").await;
+    let path = "/people/denis-villeneuve/reaction";
+
+    ctx.expect(
+        StatusCode::UNAUTHORIZED,
+        Method::PUT,
+        path,
+        Some(json!({ "emoji": "🔥" })),
+        None,
+    )
+    .await;
+    ctx.expect(
+        StatusCode::BAD_REQUEST,
+        Method::PUT,
+        path,
+        Some(json!({ "emoji": "abc" })),
+        Some(&alice),
+    )
+    .await;
+    ctx.expect(
+        StatusCode::NOT_FOUND,
+        Method::PUT,
+        "/people/nobody-here/reaction",
+        Some(json!({ "emoji": "🔥" })),
+        Some(&alice),
+    )
+    .await;
+
+    ctx.expect(
+        StatusCode::OK,
+        Method::PUT,
+        path,
+        Some(json!({ "emoji": "🔥" })),
+        Some(&alice),
+    )
+    .await;
+    let after = ctx
+        .expect(
+            StatusCode::OK,
+            Method::PUT,
+            path,
+            Some(json!({ "emoji": "🔥" })),
+            Some(&bob),
+        )
+        .await;
+    assert_eq!(
+        after["items"],
+        json!([{ "emoji": "🔥", "count": 2, "mine": true }])
+    );
+    ctx.expect(
+        StatusCode::OK,
+        Method::PUT,
+        path,
+        Some(json!({ "emoji": "👏" })),
+        Some(&alice),
+    )
+    .await;
+
+    let person = ctx
+        .get_ok_at("/api/v1/catalog/people/denis-villeneuve", None)
+        .await;
+    assert_eq!(
+        person["reactions"],
+        json!([{ "emoji": "🔥", "count": 2 }, { "emoji": "👏", "count": 1 }])
+    );
+    let mine = ctx.get_ok("/users/me/state", Some(&alice)).await;
+    assert_eq!(
+        mine["people"]["denis-villeneuve"]["reactions"],
+        json!(["🔥", "👏"])
+    );
+
+    let left = ctx
+        .expect(
+            StatusCode::OK,
+            Method::DELETE,
+            path,
+            Some(json!({ "emoji": "🔥" })),
+            Some(&alice),
+        )
+        .await;
+    assert_eq!(
+        left["items"],
+        json!([
+            { "emoji": "🔥", "count": 1, "mine": false },
+            { "emoji": "👏", "count": 1, "mine": true }
+        ])
+    );
+}
+
+/// Снимок «моего»: всё личное одним ответом, ETag по версии, 304 без изменений, правка — новая
+/// версия.
+#[sqlx::test(migrator = "nexus::MIGRATOR", fixtures("catalog"))]
+async fn my_state_snapshot_with_etag(pool: PgPool) {
+    let ctx = Ctx::new(pool);
+    let alice = ctx.user("alice").await;
+    let state = "/users/me/state";
+
+    ctx.expect(StatusCode::UNAUTHORIZED, Method::GET, state, None, None)
+        .await;
+    let empty = ctx.get_ok(state, Some(&alice)).await;
+    assert_eq!(empty["entities"], json!({}));
+    assert_eq!(empty["people"], json!({}));
+
+    for (method, path, body) in [
+        (
+            Method::PUT,
+            "/entities/dune-2021/mark",
+            Some(json!({ "kind": "later" })),
+        ),
+        (Method::PUT, "/entities/dune-2021/like", None),
+        (Method::PUT, "/entities/dune-2021/interest", None),
+        (Method::PUT, "/people/denis-villeneuve/like", None),
+        (
+            Method::PUT,
+            "/people/denis-villeneuve/rating",
+            Some(json!({ "rating": 9 })),
+        ),
+        (
+            Method::PUT,
+            "/people/denis-villeneuve/note",
+            Some(json!({ "body": "Лучший" })),
+        ),
+    ] {
+        let response = ctx.send(method, path, body, Some(&alice)).await;
+        assert!(response.status.is_success(), "{path}: {}", response.status);
+    }
+
+    let app = nexus::build_app(ctx.state.clone());
+    let get = |etag: Option<String>| {
+        let app = app.clone();
+        let token = alice.token.clone();
+        async move {
+            let mut builder = axum::http::Request::builder()
+                .uri(format!("{SOCIAL}{state}"))
+                .header("authorization", format!("Bearer {token}"));
+            if let Some(etag) = etag {
+                builder = builder.header("if-none-match", etag);
+            }
+            test_utils::send(app, builder.body(axum::body::Body::empty()).unwrap()).await
+        }
+    };
+
+    let full = get(None).await;
+    assert_eq!(full.status, StatusCode::OK);
+    let etag = full.headers["etag"].to_str().unwrap().to_owned();
+    let body = full.json();
+    assert_eq!(
+        body["entities"]["dune-2021"],
+        json!({ "mark": "later", "liked": true, "watching": true })
+    );
+    assert_eq!(
+        body["people"]["denis-villeneuve"],
+        json!({ "liked": true, "rating": 9, "note": "Лучший" })
+    );
+    assert_eq!(etag, format!("\"s{}\"", body["version"]));
+
+    let same = get(Some(etag.clone())).await;
+    assert_eq!(same.status, StatusCode::NOT_MODIFIED);
+    assert!(same.body.is_empty());
+
+    // Любая личная запись — новая версия.
+    ctx.send(
+        Method::DELETE,
+        "/entities/dune-2021/like",
+        None,
+        Some(&alice),
+    )
+    .await;
+    let changed = get(Some(etag)).await;
+    assert_eq!(changed.status, StatusCode::OK);
+    assert_eq!(
+        changed.json()["entities"]["dune-2021"],
+        json!({ "mark": "later", "watching": true })
+    );
+}

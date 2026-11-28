@@ -749,6 +749,63 @@ Meilisearch: комнат десятки, а сообщения ищутся в�
 Одна заметка на пару «пользователь + человек». **Индексы:** PK; UNIQUE (`user_id`, `person_id`) —
 свой `GET`/`PUT`; (`user_id`, `created_at DESC`) — `GET /users/me/notes?kind=person`.
 
+
+### `person_ratings` ✅ — оценки людей каталога
+
+Миграция `20261220100000_social_person_ratings_user_state.sql` (2026-11-28). «Как я оцениваю этого
+режиссёра / актёра»: только число 1–10, без рецензии. Средняя — в карточке человека каталога
+(`rating` в `PersonDetail`, справочник `PersonLikes::ratings`), страница которого статическая:
+после записи social перерисовывает `/people/{slug}` (ISR, `person_ratings::republish_person`; то же
+— после лайка и снятия лайка человека).
+
+| Колонка | Тип | Ограничения | Описание |
+|---|---|---|---|
+| `person_id` | `uuid` | PK, FK → `people`, CASCADE | |
+| `user_id` | `uuid` | PK, FK → `users`, CASCADE | |
+| `rating` | `smallint` | NOT NULL, CHECK 1–10 | |
+| `created_at`, `updated_at` | `timestamptz` | NOT NULL | `updated_at` — триггер `set_updated_at()` |
+
+Одна оценка на пару, повторная — правка. **Индексы:** PK — сводка человека; `person_ratings_user_idx`
+(`user_id`, `created_at DESC`).
+
+### `person_reactions` ✅ — реакции-эмодзи на людей каталога
+
+Миграция `20261222100000_social_person_reactions.sql` (2026-11-28). Как `entity_reactions`: любое
+эмодзи (`validate::emoji`), несколько разных от одного пользователя, у человека не больше
+`MAX_ENTITY_EMOJI` (30) разных — сверх 409 `reaction_limit`. Счётчики каталог кладёт в статическую
+страницу человека (`PersonDetail.reactions` через `PersonLikes::reactions`), после записи social
+перерисовывает `/people/{slug}` (ISR, `republish_person`); свои — в снимке «моего»
+(`people.{slug}.reactions`). Событий нет.
+
+| Колонка | Тип | Ограничения | Описание |
+|---|---|---|---|
+| `person_id` | `uuid` | FK → `people` ON DELETE CASCADE | Человек |
+| `user_id` | `uuid` | FK → `users` ON DELETE CASCADE | Кто |
+| `emoji` | `text` | NOT NULL, `octet_length` 1–64 | Эмодзи |
+| `created_at` | `timestamptz` | NOT NULL | Порядок при равных счётчиках |
+
+PK (`person_id`, `user_id`, `emoji`); индекс `person_reactions_user_idx` (`user_id`) — снимок.
+Триггер `person_reactions_bump_state` (INSERT / DELETE) поднимает `user_state.version`.
+
+### `user_state` ✅ — версия личного состояния
+
+Та же миграция. Версия снимка `GET /users/me/state` (он же `ETag`). Строку создаёт сам эндпоинт
+(лениво), триггеры `social_bump_user_state()` её только обновляют (`version + 1`): вставка из
+триггера при каскадном удалении пользователя нарушила бы FK.
+
+| Колонка | Тип | Ограничения | Описание |
+|---|---|---|---|
+| `user_id` | `uuid` | PK, FK → `users`, CASCADE | |
+| `version` | `bigint` | NOT NULL, default 1 | |
+| `updated_at` | `timestamptz` | NOT NULL | |
+
+Триггеры `*_bump_state` (AFTER, FOR EACH ROW): вставка и удаление в `user_interests`,
+`user_person_interests`, `user_tag_interests`, `entity_marks` (+ UPDATE OF `kind`), `entity_likes`,
+`person_likes`, `entity_reactions`, `entity_notes` / `person_notes` (+ UPDATE OF `body`), `reviews`
+(+ UPDATE OF `rating`; голоса и комментарии меняют счётчики строки — не версию автора),
+`person_ratings` (+ UPDATE OF `rating`), `person_reactions` (миграция `20261222100000`), `collection_likes` (+ UPDATE OF `value`; миграция
+`20261221100000_social_collection_likes_bump_state.sql`).
+
 </tables>
 
 <deps>
@@ -845,6 +902,8 @@ body, reply_to)` → сообщение (JSON), `read(state, user, ChatRoom, mes
 | PUT | `/collections/{id}/like` | user | `{"value": 1 \| -1}` → 204; другой голос заменяет прежний. 400 `validation` `field: value`; 404 — нет подборки или чужая приватная |
 | DELETE | `/collections/{id}/like` | user | Снять голос → 204 (даже если его не было) |
 | PUT / DELETE | `/people/{slug}/like` | user | Лайкнуть человека / снять → 204 (повторно — 204). 404 — человека нет или он скрыт |
+| PUT / DELETE | `/people/{slug}/rating` | user | Своя оценка человека `{rating: 1–10}` / снять → 200 `RatingBrief {average, count}` с учётом изменения; повторная — правка. 400 — не 1–10; 404 — человека нет или скрыт. После записи — ISR `/people/{slug}` (2026-11-28) |
+| PUT / DELETE | `/people/{slug}/reaction` | user | Реакция на человека `{emoji}` / снять (с телом — эту, без тела — все свои) → 200 `PersonReactions {items: [{emoji, count, mine}]}` по убыванию числа. 400 `bad_emoji`; 404 — человека нет; 409 `reaction_limit` — уже 30 разных. После изменения — ISR `/people/{slug}` (2026-11-28) |
 | GET | `/people/{slug}/likes` | все | Кто лайкнул: `Page<{user, since}>`, новые сверху |
 | GET | `/users/{username}/likes/given` | гость / вошедший | «Что нравится»: что пользователь лайкнул, новые сверху. `?target=collection\|person\|entity` (не передан — всё вперемешку), `?limit=1..100&offset=` → `Page<{target, value, created_at}>`; `target` — объединение по `kind`: `{"kind": "collection", "collection_id", "title"}`, `{"kind": "person", "person"}` или `{"kind": "entity", "entity"}` (`EntityRef`). Произведения появились вместе с `entity_likes` (2026-11-04) — раньше `target=entity` всегда отдавал пустую страницу. 403 `stats_private`; 404 — нет пользователя |
 | PUT | `/users/{username}/like` | user | Лайкнуть профиль → 204 (повторно — тоже 204). 400 `like_self` — себе; 404 — нет пользователя |
@@ -1048,6 +1107,7 @@ WebSocket-соединений пользователя (`interest.added` / `int
 | PUT | `/entities/{slug}/mark` | user | `{"kind": "later" \| "done"}` → 200 `{"kind"}`; другая заменяет прежнюю |
 | DELETE | `/entities/{slug}/mark` | user | Снять → 204 (даже если не было) |
 | GET | `/users/me/marks` | user | Свои отметки, свежие сверху: `?kind=later\|done` (не передан — все), `limit`, `offset` → `Page<{entity, kind, created_at}>` |
+| GET | `/users/me/state` | user | Снимок «моего» одним ответом → `MyState {version, entities: {slug: {mark?, liked?, rating?, note?, watching?, reactions?}}, people: {slug: {liked?, rating?, note?, watching?, reactions?}}, tags: [slug], collections: {id: 1\|-1}}` (пустые поля не отдаются). `ETag: "s{version}"`, `Cache-Control: private, no-cache`; `If-None-Match` с той же версией — `304` без сборки (одна строка `user_state`). Скрытые и удалённые цели не попадают (справочники) (2026-11-28) |
 
 Отметки приватные, как интересы: чужие не отдаются никак, включая admin.
 
@@ -1185,7 +1245,7 @@ WebSocket-соединений пользователя (`interest.added` / `int
 | `events.rs` | События для `realtime` |
 | `attachments.rs` | Вложения чата: загрузка и пережатие в WebP, раздача с проверкой доступа, привязка к сообщению, уборка сирот |
 | `dm.rs` | Личные переписки 1:1: открытие и удаление у себя, блокировки и их список, `dm_policy`, доступ (`visible`, `peer_of`, `check_not_blocked`) |
-| `directory.rs` | Справочники для других модулей: `PgInterestDirectory`, `PgPersonLikes`, `PgUserRatings` (свои оценки — таблетки сезонов в `catalog`) |
+| `directory.rs` | Справочники для других модулей: `PgInterestDirectory`, `PgPersonLikes` (+ `ratings`), `PgUserRatings` (свои оценки — таблетки сезонов в `catalog`) |
 | `collection_links.rs` | Связанные подборки: выдача (`related` для детали), замена списка, добавление на позицию, удаление, перенумерация |
 | `collection_comments.rs` | Обсуждение коллекции: список, запись (ответы — к корню, лимит частоты, закрытое обсуждение), удаление своего, `remove` для модерации |
 | `admin.rs` | Модерация; поиск коллекций (`search_collections`); правка названия и описания любой коллекции; особые коллекции: slug, оформление, состав любой особой (`collections::Editor::Admin`) |

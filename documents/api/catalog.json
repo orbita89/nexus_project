@@ -8262,6 +8262,141 @@
         ]
       }
     },
+    "/api/v1/catalog/people/{slug}/tutor": {
+      "get": {
+        "tags": [
+          "ai-tutor"
+        ],
+        "summary": "Свои обсуждения человека, свежие сверху.",
+        "operationId": "list_person_ai_threads",
+        "parameters": [
+          {
+            "name": "slug",
+            "in": "path",
+            "description": "slug человека",
+            "required": true,
+            "schema": {
+              "type": "string"
+            },
+            "example": "denis-villeneuve"
+          }
+        ],
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "array",
+                  "items": {
+                    "$ref": "#/components/schemas/AiThread"
+                  }
+                }
+              }
+            }
+          },
+          "401": {
+            "description": "Нет токена",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          },
+          "404": {
+            "description": "Человек не найден",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          }
+        },
+        "security": [
+          {
+            "bearer": []
+          }
+        ]
+      },
+      "post": {
+        "tags": [
+          "ai-tutor"
+        ],
+        "summary": "Начать обсуждение человека.",
+        "operationId": "create_person_ai_thread",
+        "parameters": [
+          {
+            "name": "slug",
+            "in": "path",
+            "description": "slug человека",
+            "required": true,
+            "schema": {
+              "type": "string"
+            },
+            "example": "denis-villeneuve"
+          }
+        ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/CreateAiThread"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "201": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/AiThread"
+                }
+              }
+            }
+          },
+          "401": {
+            "description": "Нет токена",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          },
+          "404": {
+            "description": "Человек не найден",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          },
+          "409": {
+            "description": "Слишком много обсуждений",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          }
+        },
+        "security": [
+          {
+            "bearer": []
+          }
+        ]
+      }
+    },
     "/api/v1/catalog/search": {
       "get": {
         "tags": [
@@ -9994,23 +10129,41 @@
           {
             "type": "object",
             "required": [
-              "entity",
               "messages"
             ],
             "properties": {
               "entity": {
-                "$ref": "#/components/schemas/EntityRef"
+                "oneOf": [
+                  {
+                    "$ref": "#/components/schemas/EntityRef",
+                    "description": "Книга; `null` — обсуждение человека."
+                  },
+                  {
+                    "type": "null"
+                  }
+                ]
               },
               "messages": {
                 "type": "array",
                 "items": {
                   "$ref": "#/components/schemas/AiMessage"
                 }
+              },
+              "person": {
+                "oneOf": [
+                  {
+                    "$ref": "#/components/schemas/PersonRef",
+                    "description": "Человек каталога; `null` — обсуждение книги."
+                  },
+                  {
+                    "type": "null"
+                  }
+                ]
               }
             }
           }
         ],
-        "description": "Обсуждение целиком: книга и все сообщения."
+        "description": "Обсуждение целиком: цель (книга или человек) и все сообщения."
       },
       "AiThreadWithEntity": {
         "allOf": [
@@ -10019,17 +10172,33 @@
           },
           {
             "type": "object",
-            "required": [
-              "entity"
-            ],
             "properties": {
               "entity": {
-                "$ref": "#/components/schemas/EntityRef"
+                "oneOf": [
+                  {
+                    "$ref": "#/components/schemas/EntityRef",
+                    "description": "Книга; `null` — обсуждение человека."
+                  },
+                  {
+                    "type": "null"
+                  }
+                ]
+              },
+              "person": {
+                "oneOf": [
+                  {
+                    "$ref": "#/components/schemas/PersonRef",
+                    "description": "Человек каталога; `null` — обсуждение книги."
+                  },
+                  {
+                    "type": "null"
+                  }
+                ]
               }
             }
           }
         ],
-        "description": "Обсуждение в своём списке (профиль): то же плюс книга."
+        "description": "Обсуждение в своём списке (профиль): то же плюс его цель — книга или человек."
       },
       "AnalysisPoint": {
         "type": "object",
@@ -14160,17 +14329,33 @@
                 },
                 {
                   "type": "object",
-                  "required": [
-                    "entity"
-                  ],
                   "properties": {
                     "entity": {
-                      "$ref": "#/components/schemas/EntityRef"
+                      "oneOf": [
+                        {
+                          "$ref": "#/components/schemas/EntityRef",
+                          "description": "Книга; `null` — обсуждение человека."
+                        },
+                        {
+                          "type": "null"
+                        }
+                      ]
+                    },
+                    "person": {
+                      "oneOf": [
+                        {
+                          "$ref": "#/components/schemas/PersonRef",
+                          "description": "Человек каталога; `null` — обсуждение книги."
+                        },
+                        {
+                          "type": "null"
+                        }
+                      ]
                     }
                   }
                 }
               ],
-              "description": "Обсуждение в своём списке (профиль): то же плюс книга."
+              "description": "Обсуждение в своём списке (профиль): то же плюс его цель — книга или человек."
             }
           },
           "limit": {
@@ -15189,7 +15374,10 @@
               "credits",
               "awards",
               "likes_count",
-              "liked"
+              "liked",
+              "rating",
+              "entity_ratings",
+              "reactions"
             ],
             "properties": {
               "awards": {
@@ -15205,6 +15393,16 @@
                   "$ref": "#/components/schemas/PersonCredit"
                 }
               },
+              "entity_ratings": {
+                "type": "object",
+                "description": "Оценки Кассандра работ из `credits` по slug (своя копия `entity_ratings`): страница\nчеловека статическая и рисует их без запроса к `social`. Работ без оценок здесь нет.",
+                "additionalProperties": {
+                  "$ref": "#/components/schemas/RatingBrief"
+                },
+                "propertyNames": {
+                  "type": "string"
+                }
+              },
               "liked": {
                 "type": "boolean",
                 "description": "Лайкнул ли его вошедший. Гостю — `false`."
@@ -15214,6 +15412,17 @@
                 "format": "int64",
                 "description": "Сколько лайков у человека (данные `social`, читаются справочником `PersonLikes`).",
                 "example": 42
+              },
+              "rating": {
+                "$ref": "#/components/schemas/RatingBrief",
+                "description": "Средняя оценка самого человека пользователями (данные `social`, справочник `PersonLikes`)."
+              },
+              "reactions": {
+                "type": "array",
+                "items": {
+                  "$ref": "#/components/schemas/PersonReactionCount"
+                },
+                "description": "Реакции-эмодзи на человека (данные `social`, справочник `PersonLikes::reactions`): по\nубыванию числа. Своя отметка — в снимке «моего», страница статическая."
               }
             }
           }
@@ -15302,9 +15511,28 @@
           }
         }
       },
+      "PersonReactionCount": {
+        "type": "object",
+        "description": "Сколько раз поставили эмодзи.",
+        "required": [
+          "emoji",
+          "count"
+        ],
+        "properties": {
+          "count": {
+            "type": "integer",
+            "format": "int64",
+            "example": 12
+          },
+          "emoji": {
+            "type": "string",
+            "example": "🔥"
+          }
+        }
+      },
       "PersonRef": {
         "type": "object",
-        "description": "Человек в титрах сущности.",
+        "description": "Человек каталога (автор, режиссёр, актёр) в чужих ответах: ссылка на его страницу.",
         "required": [
           "id",
           "slug",
@@ -15736,6 +15964,29 @@
           }
         },
         "additionalProperties": false
+      },
+      "RatingBrief": {
+        "type": "object",
+        "description": "Средняя оценка 1–10 и число оценок.",
+        "required": [
+          "count"
+        ],
+        "properties": {
+          "average": {
+            "type": [
+              "number",
+              "null"
+            ],
+            "format": "double",
+            "description": "`null` — оценок нет.",
+            "example": 8.4
+          },
+          "count": {
+            "type": "integer",
+            "format": "int64",
+            "example": 12
+          }
+        }
       },
       "RatingValue": {
         "type": "object",

@@ -289,6 +289,7 @@ pub async fn like_person(
     .execute(&state.db)
     .await
     .map_err(crate::validate::missing_reference)?;
+    crate::person_ratings::republish_person(&state, &person.slug);
     Ok(StatusCode::NO_CONTENT)
 }
 
@@ -314,6 +315,7 @@ pub async fn unlike_person(
         .bind(user.id)
         .execute(&state.db)
         .await?;
+    crate::person_ratings::republish_person(&state, &person.slug);
     Ok(StatusCode::NO_CONTENT)
 }
 

@@ -519,6 +519,33 @@ pub struct PersonDetail {
     pub likes_count: i64,
     /// Лайкнул ли его вошедший. Гостю — `false`.
     pub liked: bool,
+    /// Средняя оценка самого человека пользователями (данные `social`, справочник `PersonLikes`).
+    pub rating: RatingBrief,
+    /// Оценки Кассандра работ из `credits` по slug (своя копия `entity_ratings`): страница
+    /// человека статическая и рисует их без запроса к `social`. Работ без оценок здесь нет.
+    pub entity_ratings: std::collections::BTreeMap<String, RatingBrief>,
+    /// Реакции-эмодзи на человека (данные `social`, справочник `PersonLikes::reactions`): по
+    /// убыванию числа. Своя отметка — в снимке «моего», страница статическая.
+    pub reactions: Vec<PersonReactionCount>,
+}
+
+/// Сколько раз поставили эмодзи.
+#[derive(Debug, Clone, Serialize, ToSchema)]
+pub struct PersonReactionCount {
+    #[schema(example = "🔥")]
+    pub emoji: String,
+    #[schema(example = 12)]
+    pub count: i64,
+}
+
+/// Средняя оценка 1–10 и число оценок.
+#[derive(Debug, Clone, Default, Serialize, ToSchema)]
+pub struct RatingBrief {
+    /// `null` — оценок нет.
+    #[schema(example = 8.4)]
+    pub average: Option<f64>,
+    #[schema(example = 12)]
+    pub count: i64,
 }
 
 /// Участие человека в сущности, со стороны человека.

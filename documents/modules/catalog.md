@@ -505,8 +505,8 @@ Wikimedia Commons (решение пользователя 2026-10-30): у ни�
 не выбирая ради одного поля все `EntityRef`.
 
 Лайки людей идут в обратную сторону: таблица `person_likes` принадлежит `social`, а показывает
-их `catalog` на странице человека (`likes_count`, `liked` в `PersonDetail`) — через справочник
-`PersonLikes` (`counts(ids)`, `mine(user, ids)`), без JOIN к чужой таблице.
+их `catalog` на странице человека (`likes_count`, `liked`, `rating`, `reactions` в `PersonDetail`) — через справочник
+`PersonLikes` (`counts(ids)`, `mine(user, ids)`, `ratings(ids)` — средняя оценка человека), без JOIN к чужой таблице.
 
 Студии для других модулей — `StudioDirectory` (`PgStudioDirectory`, `state.studios`: `by_slug`,
 `by_ids` → `StudioRef` `{id, slug, name, logo_url}`); по нему `social` проверяет цель комментария
@@ -990,6 +990,22 @@ CHECK (1..65535)` — место в общем списке (1 — первое)
 
 ### Скрипты админки (2026-11-19)
 `catalog::scripts`: служебные скрипты запускаются из админки (`/admin/scripts`). Python — `SCRIPTS_PYTHON` (`Config::scripts_python`; dev-образ `infra/Dockerfile.dev` ставит venv `/opt/pyenv` с `scripts/catalog-import/requirements.txt`; не задан — 503, в проде выключено). Команда собирается только из реестра, флаги проверяются по типу, shell не используется; stdin пуст — вопрос «Записать?» у `books_llm.py run` = «нет» (код 3 → статус `stopped`), запись — флагом `yes`/`apply`. Модель, ключи, лимиты и effort задаются только у провайдера ИИ — скрипт их не принимает. После записи (`books-llm` код 0) — перестройка книжного индекса и ручного порядка из `knigi_10_000_progress.txt` в процессе сервера. Одна задача одновременно; задачи и лог — в памяти процесса.
+
+### `ai_threads` / `ai_messages` ✅ — обсуждения с ИИ (книги и люди)
+Миграции `20261215100000_catalog_ai_tutor.sql` (книги) и `20261223100000_catalog_ai_threads_people.sql`
+(2026-11-28: `entity_id` стал NULL, добавлен `person_id uuid` FK → `people` ON DELETE CASCADE,
+CHECK `ai_threads_one_target` — `num_nonnulls(entity_id, person_id) = 1`, частичный индекс
+`ai_threads_person_idx (user_id, person_id, updated_at DESC) WHERE person_id IS NOT NULL`).
+Обсуждения только свои, на своём ключе ИИ пользователя (`user_ai_providers`). Промпты для человека —
+область `person` в `ai_prompts`: свои встроенные тексты (`templates::PERSON_BUILTINS` — системный
+и сжатие), общий `default` к ней не применяется (он про произведения).
+
+Эндпоинты (`/api/v1/catalog`, user): `GET/POST /books/{slug}/tutor`, `GET/POST /people/{slug}/tutor`
+(свои обсуждения человека / начать → 201 `AiThread`; 404 — человека нет; 409 — больше 500
+обсуждений), `GET /me/tutor` (`Page<AiThreadWithEntity>`), `GET/DELETE /tutor/{id}`,
+`POST /tutor/{id}/messages` (SSE). В `AiThreadWithEntity` и `AiThreadDetail` поля `entity`
+(книга) и `person` (`PersonRef`) — одно из них `null` (2026-11-28; раньше `entity` было всегда).
+Админка промптов (`/admin/ai/prompts`): `scopes` включает `person`.
 
 ### `catalog_ai_providers` ✅ — провайдеры ИИ (2026-11-19)
 Миграция `20261210100000_catalog_ai_providers.sql` (+ `CREATE EXTENSION pgcrypto`). Настройки ИИ для служебных задач (разметка книг `books_llm.py`, дальше — другие).
@@ -2174,7 +2190,7 @@ JSON-тела (400, экстрактор `shared::extract::JsonBody`).
 | GET | `/entities/{slug}/neighbors` | Соседи работы в той же выдаче, что `GET /search` (2026-11-02): те же фильтры и `sort`, `limit`/`offset` игнорируются → `{prev, next}` — `EntitySummary` или `null` на краю ряда. Работы нет в этой выдаче — оба `null`, а не 404. `sort=random` — 400 |
 | GET | `/entities/{slug}/similar` | Похожие активные (Meilisearch: тот же тип, хотя бы один общий тег, по баллу «Рекомендуемые», затем новее): `?limit=` 1–24 (по умолчанию 12) → `Page<EntitySummary>` ([«Похожие»](#похожие-)); у скрытой — 404; 503 — Meilisearch недоступен |
 | GET | `/people` | Список публичных людей по алфавиту (с активной работой или без работ), `q` — подстрока в имени |
-| GET | `/people/{slug}` | Человек и его работы в активных сущностях, новые сверху. Из PostgreSQL. Отдаёт `photo_url` (главное) и `photos: [{url, position}]` — галерею в порядке админки. Все работы скрыты — 404; админу — 200 со всеми работами |
+| GET | `/people/{slug}` | Человек и его работы в активных сущностях, новые сверху. Из PostgreSQL. Отдаёт `photo_url` (главное) и `photos: [{url, position}]` — галерею в порядке админки. Все работы скрыты — 404; админу — 200 со всеми работами. Плюс `likes_count`, `liked`, `rating` `{average, count}` — средняя оценка самого человека (social, `PersonLikes::ratings`) и `entity_ratings` `{slug: {average, count}}` — оценки Кассандра работ из `credits` по своей `entity_ratings` (только с `count > 0`): страница статическая, без запроса к `/social/ratings` (2026-11-28) |
 | GET | `/tags` | Все теги с `kind`, `description`, `entities_count` (активных сущностей) и `by_kind` — разбивкой счётчика по типу работы (`{"movie": 11800, "book": 2}`, типы без работ не отдаются, сумма = `entities_count`); без пагинации (тегов немного). `?kind=genre\|tag` — только жанры или только теги; `?entity_kind=movie\|series\|book\|game\|painting` — только теги с активными работами этого типа (вкладки разделов на `/tags`; `kind` здесь занят видом тега, поэтому тип работы — отдельный параметр). 400 — неизвестный `kind` или `entity_kind` |
 | GET | `/tags/{slug}` | Тег: `id`, `slug`, `name`, `kind`, `description`, `entities_count`, `by_kind`; нет — 404 |
 | GET | `/banners?path=` / `/banners?page=` | Баннеры страницы сайта. `path` — путь страницы (`/films/dune-2021`; query и `#` отбрасываются, хвостовой `/` тоже; должен начинаться с `/`, ≤ 2048); `page` (совместимость: `home`→`/`, `films`→`/films`, `series`, `books`, `games`, `paintings`, `people`). Возвращает `is_active`, сейчас в окне `starts_at`/`ends_at` (пустая граница — открыта), у которых совпал хотя бы один target (`all` — только главные страницы разделов `/`, `/films`, `/series`, `/books`, `/games`, `/paintings`, `/people` после нормализации пути; `page`, соответствующий пути: `/`→home, `/films`→films, …, точное совпадение; `path`-шаблон: `*` — любая последовательность символов, `/x/*` совпадает и с `/x`) и не совпал ни один `exclude_paths`; на `/admin` и `/admin/*` — всегда `[]`. Порядок `priority desc`, `position`, `created_at`; до 20, без пагинации → `[Banner]` (`id`, `page` — первый `targets[].page` или `null`, переходный период; `kind`, `title`, `subtitle`, `image_url`, `link_url`, `content_html`, `custom_html`, `slides`, `buttons`, `theme`, `targets`, `exclude_paths`, `priority`, `position`, `is_active`, `starts_at`, `ends_at`, `created_at`, `updated_at`). Заголовок `Cache-Control: public, max-age=60`. Публичный. 400 `validation` + `field` — нет ни `path`, ни `page`, неизвестная `page`, `path` не с `/` |
