@@ -247,7 +247,7 @@
 | `description` | `text` | | Описание |
 | `is_public` | `boolean` | NOT NULL, default `true` | Видна всем или только владельцу |
 | `featured_position` | `integer` | CHECK: `NULL` или `is_public` | Особая коллекция (помечает admin, «Топ‑10»): порядок на главной; `NULL` — обычная |
-| `slug` | `text` | UNIQUE; CHECK `collections_slug_featured_check`: `NULL` или особая | Читаемый адрес особой (`/collections/{slug}`): `^[a-z0-9]+(-[a-z0-9]+)*$`, 3–100, не UUID, не служебное слово (`social::slug::RESERVED`: `featured`, `new`, `by-slug`, `admin`, `create`, `edit`, `search`). Миграция `20261103200000_social_collection_slugs.sql` |
+| `slug` | `text` | UNIQUE; CHECK `collections_slug_featured_check`: `NULL` или особая | Читаемый адрес особой (`/collections/{slug}`): `^[a-z0-9]+(-[a-z0-9]+)*$`, 3–100, не UUID, не служебное слово (`social::slug::RESERVED`: `featured`, `new`, `by-slug`, `admin`, `create`, `edit`, `search`, `all` — адрес ленты коллекций пользователей на сайте, 2026-11-28). Миграция `20261103200000_social_collection_slugs.sql` |
 | `wallpaper_url`, `cover_url` | `text` | CHECK `collections_style_featured_check` (с `theme` и полями ниже): у не особой — `NULL` / значения по умолчанию | Оформление особой: обои (широкий фон шапки, 21:9 / 16:9, от 1920 px) и обложка карточки (16:9, от 1280 px) — https-URL до 2048 символов, как `image_url` баннеров (без upload). Миграция `20261105100000_social_collection_style.sql` |
 | `theme` | `text` | `^[a-z0-9-]{1,32}$` (проверка в коде), без enum | id пресета оформления фронтенда (`default`, `halloween`, `romance`, `new-year`, `horror`, `sci-fi`, `family`, `summer`); неизвестный фронтенд игнорирует |
 | `wallpaper_mode` | `text` | NOT NULL, default `header`, CHECK `header` / `page` | Где обои особой: только в шапке или фоном всей страницы. Миграция `20261106100000_social_collection_page_style.sql` |
@@ -265,6 +265,20 @@
 `collections_featured_idx` (`featured_position`, `created_at`) для особых (миграция
 `20261103100000_social_featured_collections.sql`); GIN `collections_title_trgm` (`title gin_trgm_ops`) — поиск в админке (миграция
 `20261110100000_social_collections_title_trgm.sql`).
+
+**Статика подборок редакции (ISR, 2026-11-28).** Особая коллекция — статическая страница фронтенда
+`/collections/{slug}` (на диске `collections/<2 символа slug>/<slug>.html.br`), как и их список —
+`/collections` (главная раздела; `/collections/featured` — 301 на неё). После любой правки, затрагивающей особую коллекцию, social шлёт сигнал
+перерисовки (`isr.rs`: `featured_slug` до и после правки → `republish_collection`): страницы со
+старым и новым slug вместе с `/similar` (тоже статика — связи; обсуждение `/discussion` живое:
+коллекцию берёт из памяти вкладки или одним запросом), `/collections` и `/` (главная показывает подборки). Обработчики:
+admin — `delete_collection`, `feature_collection`, `unfeature_collection`, `update_collection`,
+`put_collection_item`, `delete_collection_item`; владелец — `update`, `delete`, `put_item`,
+`delete_item`, `reorder`; связи — `collection_links::set/add/remove`. Обычные коллекции
+(`/collections/{uuid}`) — живые, сигналов нет. Лайки и комментарии перерисовку не шлют: счётчики
+на подборке обновляются со следующей правкой или пересборкой (группа «Подборки» в админке —
+`collection`). Лента коллекций пользователей `/collections/all` перерисовывается таймером
+фронтенда раз в 15 минут.
 
 ### `collection_links` ✅ — связанные подборки
 
@@ -972,7 +986,7 @@ BM25 (оценка округляется), затем `created_ts` (при ра
 
 | Метод | Путь | Доступ | Что делает |
 |---|---|---|---|
-| GET | `/collections` | гость | Новые публичные коллекции; с `?q=` — поиск по названию и описанию (Tantivy, индекс `collections`, опечатки; при равном совпадении свежие выше). В индексе только публичные, поэтому приватную не найдёт и владелец. Страница та же, `?limit=1..100&offset=`. 400 — `q` длиннее 300 символов; 503 — поиск недоступен (`SEARCH_INDEX_DIR` не задан) |
+| GET | `/collections` | гость | Новые публичные коллекции **пользователей** — подборок редакции (особых, `featured_position IS NOT NULL`) здесь нет ни в ленте, ни в поиске, они только в `/collections/featured` (на сайте — страница `/collections`; коллекции пользователей — `/collections/all`) (2026-11-28; индекс поиска тоже без особых, отметка и снятие отметки обновляют его сразу); с `?q=` — поиск по названию и описанию (Tantivy, индекс `collections`, опечатки; при равном совпадении свежие выше). В индексе только публичные, поэтому приватную не найдёт и владелец. Страница та же, `?limit=1..100&offset=`. 400 — `q` длиннее 300 символов; 503 — поиск недоступен (`SEARCH_INDEX_DIR` не задан) |
 | GET | `/collections/featured` | гость | Особые коллекции (помечены admin) по `featured_position` — массив без пагинации |
 | GET | `/collections/by-slug/{slug}` | гость | Особая по читаемому адресу: текущий slug → 200 `CollectionDetail` (как `/collections/{id}`); бывший, коллекция всё ещё особая → 200 `{"redirect_slug"}`; бывший, больше не особая, но публичная → 200 `{"redirect_id"}` (фронт делает 301); удалена, приватна, slug неизвестен → 404. Отдельный путь — чтобы не спорить с `/collections/{id}` и `/collections/featured` |
 | GET | `/collections/{id}/related` | гость (`Option<AuthUser>`) | Связанные подборки по `position`: `Collection[]`, только публичные; связей нет — `[]`. Публичная коллекция — `Cache-Control: public, s-maxage=600`. 404 — нет коллекции или чужая приватная. То же в поле `related` детали коллекции (`/collections/{id}`, `/collections/by-slug/{slug}`) |
@@ -1218,6 +1232,7 @@ WebSocket-соединений пользователя (`interest.added` / `int
 | `dm.rs` | Личные переписки 1:1: открытие и удаление у себя, блокировки и их список, `dm_policy`, доступ (`visible`, `peer_of`, `check_not_blocked`) |
 | `directory.rs` | Справочники для других модулей: `InterestDirectory` (`entity_ids`, `entities_in_use`), `PersonLikes` (лайки, `ratings` — средняя оценка людей), `UserRatings` (свои оценки — таблетки сезонов в каталоге) |
 | `collection_links.rs` | Связанные подборки: выдача (`related` для детали), замена списка, добавление на позицию, удаление, перенумерация |
+| `isr.rs` | Сигналы перерисовки статики фронтенда: `republish` (в фоне, ошибка не мешает записи), `featured_slug`, `collection_paths` / `republish_collection` (подборки редакции), `person_ratings::republish_person` (`/people/{slug}`) |
 | `collection_comments.rs` | Обсуждение коллекции: список, запись (ответы — к корню, лимит частоты, закрытое обсуждение), удаление своего, `remove` для модерации |
 | `admin.rs` | Модерация; поиск коллекций (`search_collections`); правка названия и описания любой коллекции; особые коллекции: slug, оформление, состав любой особой (`collections::Editor::Admin`) |
 | `slug.rs` | slug особых коллекций: проверка формата, транслит названия, служебные слова |

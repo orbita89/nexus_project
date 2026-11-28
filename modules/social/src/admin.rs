@@ -145,6 +145,7 @@ pub async fn delete_collection(
     AdminUser(admin): AdminUser,
     Path(id): Path<Uuid>,
 ) -> AppResult<StatusCode> {
+    let featured_before = crate::isr::featured_slug(&state, id).await?;
     let owner: Option<Uuid> =
         sqlx::query_scalar("DELETE FROM collections WHERE id = $1 RETURNING user_id")
             .bind(id)
@@ -153,6 +154,8 @@ pub async fn delete_collection(
     let owner = owner.ok_or(AppError::NotFound)?;
     collection_search::update(&state, &[id]).await;
     tracing::info!(admin_id = %admin.id, collection_id = %id, owner_id = %owner, "collection deleted by admin");
+    let featured_after = crate::isr::featured_slug(&state, id).await?;
+    crate::isr::republish_collection(&state, featured_before, featured_after);
     Ok(StatusCode::NO_CONTENT)
 }
 
@@ -192,6 +195,7 @@ pub async fn feature_collection(
     Path(id): Path<Uuid>,
     body: Option<JsonBody<FeatureCollection>>,
 ) -> AppResult<Json<Collection>> {
+    let featured_before = crate::isr::featured_slug(&state, id).await?;
     let req = body.map(|JsonBody(req)| req).unwrap_or_default();
     let wanted = req
         .slug
@@ -318,6 +322,10 @@ pub async fn feature_collection(
     let row = collections::load(&state.db, id)
         .await?
         .ok_or(AppError::NotFound)?;
+    // Особая уходит из ленты и поиска коллекций пользователей, обычная — возвращается.
+    collection_search::update(&state, &[id]).await;
+    let featured_after = crate::isr::featured_slug(&state, id).await?;
+    crate::isr::republish_collection(&state, featured_before, featured_after);
     Ok(Json(refs::collection(&state, row, Some(admin.id)).await?))
 }
 
@@ -340,6 +348,7 @@ pub async fn unfeature_collection(
     AdminUser(admin): AdminUser,
     Path(id): Path<Uuid>,
 ) -> AppResult<StatusCode> {
+    let featured_before = crate::isr::featured_slug(&state, id).await?;
     let mut tx = state.db.begin().await?;
     let current: Option<Option<String>> =
         sqlx::query_scalar("SELECT slug FROM collections WHERE id = $1 FOR UPDATE")
@@ -369,6 +378,10 @@ pub async fn unfeature_collection(
     .await?;
     tx.commit().await?;
     tracing::info!(admin_id = %admin.id, collection_id = %id, "collection unfeatured by admin");
+    // Особая уходит из ленты и поиска коллекций пользователей, обычная — возвращается.
+    collection_search::update(&state, &[id]).await;
+    let featured_after = crate::isr::featured_slug(&state, id).await?;
+    crate::isr::republish_collection(&state, featured_before, featured_after);
     Ok(StatusCode::NO_CONTENT)
 }
 
@@ -472,6 +485,7 @@ pub async fn update_collection(
     Path(id): Path<Uuid>,
     JsonBody(req): JsonBody<AdminUpdateCollection>,
 ) -> AppResult<Json<Collection>> {
+    let featured_before = crate::isr::featured_slug(&state, id).await?;
     let title = req
         .title
         .map(|title| validate::required("title", &title, MAX_COLLECTION_TITLE))
@@ -504,6 +518,8 @@ pub async fn update_collection(
     let row = collections::load(&state.db, id)
         .await?
         .ok_or(AppError::NotFound)?;
+    let featured_after = crate::isr::featured_slug(&state, id).await?;
+    crate::isr::republish_collection(&state, featured_before, featured_after);
     Ok(Json(refs::collection(&state, row, Some(admin.id)).await?))
 }
 
@@ -642,9 +658,12 @@ pub async fn put_collection_item(
     Path((id, slug)): Path<(Uuid, String)>,
     body: Option<JsonBody<PutCollectionItem>>,
 ) -> AppResult<(StatusCode, Json<CollectionItem>)> {
+    let featured_before = crate::isr::featured_slug(&state, id).await?;
     let req = body.map(|JsonBody(req)| req).unwrap_or_default();
     let result = collections::put_item_as(&state, Editor::Admin, id, &slug, req).await?;
     tracing::info!(admin_id = %admin.id, collection_id = %id, %slug, "featured collection item put by admin");
+    let featured_after = crate::isr::featured_slug(&state, id).await?;
+    crate::isr::republish_collection(&state, featured_before, featured_after);
     Ok(result)
 }
 
@@ -670,8 +689,11 @@ pub async fn delete_collection_item(
     AdminUser(admin): AdminUser,
     Path((id, slug)): Path<(Uuid, String)>,
 ) -> AppResult<StatusCode> {
+    let featured_before = crate::isr::featured_slug(&state, id).await?;
     let result = collections::delete_item_as(&state, Editor::Admin, id, &slug).await?;
     tracing::info!(admin_id = %admin.id, collection_id = %id, %slug, "featured collection item removed by admin");
+    let featured_after = crate::isr::featured_slug(&state, id).await?;
+    crate::isr::republish_collection(&state, featured_before, featured_after);
     Ok(result)
 }
 

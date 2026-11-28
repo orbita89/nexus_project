@@ -16051,7 +16051,7 @@
               "string",
               "null"
             ],
-            "description": "Группа: `movie`, `series`, `book`, `game`, `painting`, `person`, `tag`, `studio`, `award`,\n`home`. Не задана — вся статика.",
+            "description": "Группа: `movie`, `series`, `book`, `game`, `painting`, `person`, `tag`, `studio`, `award`,\n`collection` (подборки редакции, их список и лента `/collections`), `home`. Не задана — вся\nстатика.",
             "example": "book"
           }
         }

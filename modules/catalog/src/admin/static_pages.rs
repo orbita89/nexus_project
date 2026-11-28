@@ -15,15 +15,26 @@ use utoipa::ToSchema;
 
 /// Группы статики, которые пересобираются отдельно: разделы карточек (`kind` сущности), люди,
 /// теги, студии, премии с церемониями и главная. Тот же список — `GROUPS` в `nexus_web/server/isr.js`.
-const KINDS: [&str; 10] = [
-    "movie", "series", "book", "game", "painting", "person", "tag", "studio", "award", "home",
+const KINDS: [&str; 11] = [
+    "movie",
+    "series",
+    "book",
+    "game",
+    "painting",
+    "person",
+    "tag",
+    "studio",
+    "award",
+    "collection",
+    "home",
 ];
 
 /// Что пересобрать.
 #[derive(Debug, Deserialize, ToSchema)]
 pub struct RegenerateStatic {
     /// Группа: `movie`, `series`, `book`, `game`, `painting`, `person`, `tag`, `studio`, `award`,
-    /// `home`. Не задана — вся статика.
+    /// `collection` (подборки редакции, их список и лента `/collections`), `home`. Не задана — вся
+    /// статика.
     #[schema(example = "book")]
     pub kind: Option<String>,
 }

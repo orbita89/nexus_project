@@ -23,7 +23,8 @@ use sqlx::PgExecutor;
 use std::collections::{HashMap, HashSet};
 use uuid::Uuid;
 
-/// Новые публичные коллекции, а с `?q=` — поиск по названию и описанию.
+/// Новые публичные коллекции пользователей, а с `?q=` — поиск по названию и описанию.
+/// Подборок редакции (особых) здесь нет — они отдельно, `GET /collections/featured`.
 ///
 /// Поиск идёт через Tantivy (индекс [`crate::collection_search`]): опечатки, сортировка по
 /// релевантности, при равной — свежие выше. В индексе только публичные коллекции, поэтому
@@ -48,7 +49,10 @@ pub async fn list_public(
         offset: query.offset,
     };
     match query.q.as_deref().map(str::trim).filter(|q| !q.is_empty()) {
-        None => page(&state, "c.is_public", None, page_query, viewer).await,
+        None => {
+            let only = "c.is_public AND c.featured_position IS NULL";
+            page(&state, only, None, page_query, viewer).await
+        }
         Some(q) => found(&state, q, page_query, viewer).await,
     }
 }
@@ -64,7 +68,8 @@ async fn found(
     let (limit, offset) = page_bounds(query.limit, query.offset);
     let (ids, total) = collection_search::search(state, q, &query).await?;
     let rows: Vec<CollectionRow> = sqlx::query_as(&format!(
-        "SELECT {COLLECTION_COLUMNS} FROM collections c WHERE c.id = ANY($1) AND c.is_public"
+        "SELECT {COLLECTION_COLUMNS} FROM collections c
+         WHERE c.id = ANY($1) AND c.is_public AND c.featured_position IS NULL"
     ))
     .bind(&ids)
     .fetch_all(&state.db)
@@ -352,6 +357,7 @@ pub async fn update(
     Path(id): Path<Uuid>,
     JsonBody(req): JsonBody<UpdateCollection>,
 ) -> AppResult<Json<CollectionDetail>> {
+    let featured_before = crate::isr::featured_slug(&state, id).await?;
     let title = req
         .title
         .map(|title| validate::required("title", &title, MAX_COLLECTION_TITLE))
@@ -383,6 +389,8 @@ pub async fn update(
     // Название, описание и видимость — всё, что есть в индексе.
     collection_search::update(&state, &[id]).await;
     let row = load(&state.db, id).await?.ok_or(AppError::NotFound)?;
+    let featured_after = crate::isr::featured_slug(&state, id).await?;
+    crate::isr::republish_collection(&state, featured_before, featured_after);
     Ok(Json(detail(&state, row, Some(user.id)).await?))
 }
 
@@ -403,6 +411,7 @@ pub async fn delete(
     user: AuthUser,
     Path(id): Path<Uuid>,
 ) -> AppResult<StatusCode> {
+    let featured_before = crate::isr::featured_slug(&state, id).await?;
     owned(&state.db, id, &user).await?;
     sqlx::query("DELETE FROM collections WHERE id = $1")
         .bind(id)
@@ -410,6 +419,8 @@ pub async fn delete(
         .await?;
     collection_search::update(&state, &[id]).await;
     tracing::info!(user_id = %user.id, collection_id = %id, "collection deleted");
+    let featured_after = crate::isr::featured_slug(&state, id).await?;
+    crate::isr::republish_collection(&state, featured_before, featured_after);
     Ok(StatusCode::NO_CONTENT)
 }
 
@@ -437,8 +448,12 @@ pub async fn put_item(
     Path((id, slug)): Path<(Uuid, String)>,
     body: Option<JsonBody<PutCollectionItem>>,
 ) -> AppResult<(StatusCode, Json<CollectionItem>)> {
+    let featured_before = crate::isr::featured_slug(&state, id).await?;
     let req = body.map(|JsonBody(req)| req).unwrap_or_default();
-    put_item_as(&state, Editor::Owner(&user), id, &slug, req).await
+    let result = put_item_as(&state, Editor::Owner(&user), id, &slug, req).await?;
+    let featured_after = crate::isr::featured_slug(&state, id).await?;
+    crate::isr::republish_collection(&state, featured_before, featured_after);
+    Ok(result)
 }
 
 /// Кто меняет состав коллекции: владелец — свою, admin — любую особую.
@@ -573,7 +588,11 @@ pub async fn delete_item(
     user: AuthUser,
     Path((id, slug)): Path<(Uuid, String)>,
 ) -> AppResult<StatusCode> {
-    delete_item_as(&state, Editor::Owner(&user), id, &slug).await
+    let featured_before = crate::isr::featured_slug(&state, id).await?;
+    let result = delete_item_as(&state, Editor::Owner(&user), id, &slug).await?;
+    let featured_after = crate::isr::featured_slug(&state, id).await?;
+    crate::isr::republish_collection(&state, featured_before, featured_after);
+    Ok(result)
 }
 
 /// Убрать произведение из коллекции → 204; его там нет — 404.
@@ -620,6 +639,7 @@ pub async fn reorder(
     Path(id): Path<Uuid>,
     JsonBody(req): JsonBody<ReorderItems>,
 ) -> AppResult<Json<CollectionDetail>> {
+    let featured_before = crate::isr::featured_slug(&state, id).await?;
     let mut tx = state.db.begin().await?;
     owned_for_update(&mut *tx, id, &user).await?;
     let current: Vec<Uuid> =
@@ -648,6 +668,8 @@ pub async fn reorder(
     tx.commit().await?;
 
     let row = load(&state.db, id).await?.ok_or(AppError::NotFound)?;
+    let featured_after = crate::isr::featured_slug(&state, id).await?;
+    crate::isr::republish_collection(&state, featured_before, featured_after);
     Ok(Json(detail(&state, row, Some(user.id)).await?))
 }
 

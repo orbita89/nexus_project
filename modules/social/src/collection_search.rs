@@ -41,9 +41,11 @@ struct CollectionDoc {
 
 const DOC_SELECT: &str = "SELECT c.id, c.title, c.description,
                                  extract(epoch FROM c.created_at)::bigint AS created_ts
-                          FROM collections c WHERE c.is_public";
+                          FROM collections c
+                          WHERE c.is_public AND c.featured_position IS NULL";
 
-/// Наполняет индекс с нуля в новое поколение: все публичные коллекции. Коллекций немного,
+/// Наполняет индекс с нуля в новое поколение: все публичные коллекции пользователей (подборок
+/// редакции в поиске нет — они отдельно, `/collections/featured`). Коллекций немного,
 /// перестройка занимает доли секунды. Индекс выключен — 0.
 pub async fn fill(state: &AppState) -> Result<u64, BoxError> {
     if !tantivy_index::enabled(state) {

@@ -33,18 +33,9 @@ async fn summary(state: &AppState, person_id: Uuid) -> AppResult<RatingBrief> {
     Ok(RatingBrief { average, count })
 }
 
-/// Перерисовать статическую страницу человека в фоне: в ней лайки и средняя оценка. Ошибка ISR
-/// записи не отменяет — страница догонит при следующей правке или пересборке.
+/// Перерисовать статическую страницу человека в фоне: в ней лайки, средняя оценка и реакции.
 pub(crate) fn republish_person(state: &AppState, slug: &str) {
-    if !state.isr.is_enabled() {
-        return;
-    }
-    let (state, paths) = (state.clone(), vec![format!("/people/{slug}")]);
-    tokio::spawn(async move {
-        if let Err(error) = state.isr.revalidate(&paths).await {
-            tracing::warn!(%error, ?paths, "person page: ISR revalidate failed");
-        }
-    });
+    crate::isr::republish(state, vec![format!("/people/{slug}")]);
 }
 
 /// Поставить или изменить свою оценку человеку.

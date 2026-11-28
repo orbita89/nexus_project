@@ -141,6 +141,7 @@ pub async fn set(
     Path(id): Path<Uuid>,
     JsonBody(req): JsonBody<SetRelated>,
 ) -> AppResult<Json<Vec<Collection>>> {
+    let featured_before = crate::isr::featured_slug(&state, id).await?;
     if req.ids.contains(&id) {
         return Err(invalid("ids", "a collection cannot be related to itself"));
     }
@@ -170,6 +171,8 @@ pub async fn set(
     .await?;
     tx.commit().await?;
     tracing::info!(admin_id = %admin.id, collection_id = %id, count = req.ids.len(), "related collections set by admin");
+    let featured_after = crate::isr::featured_slug(&state, id).await?;
+    crate::isr::republish_collection(&state, featured_before, featured_after);
     Ok(Json(related(&state, id, Some(admin.id)).await?))
 }
 
@@ -197,6 +200,7 @@ pub async fn add(
     Path((id, related_id)): Path<(Uuid, Uuid)>,
     body: Option<JsonBody<AddRelated>>,
 ) -> AppResult<Json<Vec<Collection>>> {
+    let featured_before = crate::isr::featured_slug(&state, id).await?;
     let req = body.map(|JsonBody(req)| req).unwrap_or_default();
     if related_id == id {
         return Err(invalid(
@@ -248,6 +252,8 @@ pub async fn add(
         tracing::info!(admin_id = %admin.id, collection_id = %id, %related_id, "related collection added by admin");
     }
     tx.commit().await?;
+    let featured_after = crate::isr::featured_slug(&state, id).await?;
+    crate::isr::republish_collection(&state, featured_before, featured_after);
     Ok(Json(related(&state, id, Some(admin.id)).await?))
 }
 
@@ -272,6 +278,7 @@ pub async fn remove(
     AdminUser(admin): AdminUser,
     Path((id, related_id)): Path<(Uuid, Uuid)>,
 ) -> AppResult<StatusCode> {
+    let featured_before = crate::isr::featured_slug(&state, id).await?;
     let mut tx = state.db.begin().await?;
     lock(&mut tx, id).await?;
     let deleted =
@@ -285,5 +292,7 @@ pub async fn remove(
         tracing::info!(admin_id = %admin.id, collection_id = %id, %related_id, "related collection removed by admin");
     }
     tx.commit().await?;
+    let featured_after = crate::isr::featured_slug(&state, id).await?;
+    crate::isr::republish_collection(&state, featured_before, featured_after);
     Ok(StatusCode::NO_CONTENT)
 }

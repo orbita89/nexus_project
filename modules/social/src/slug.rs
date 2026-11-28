@@ -12,7 +12,7 @@ pub const MAX_SLUG: usize = 100;
 
 /// Служебные адреса раздела `/collections/...` и фронтенда.
 pub const RESERVED: &[&str] = &[
-    "featured", "new", "by-slug", "admin", "create", "edit", "search",
+    "featured", "new", "by-slug", "admin", "create", "edit", "search", "all",
 ];
 
 /// Проверить slug от admin: 400 `validation` с причиной.

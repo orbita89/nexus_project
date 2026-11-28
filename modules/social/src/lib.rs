@@ -23,6 +23,7 @@ mod events;
 pub mod feed;
 pub mod follows;
 pub mod interests;
+mod isr;
 pub mod likes;
 pub mod marks;
 pub mod me_state;

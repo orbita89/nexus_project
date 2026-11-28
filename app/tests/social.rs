@@ -5343,6 +5343,39 @@ async fn collections_search(pool: PgPool) {
     )
     .await;
     assert_eq!(ctx.get_public("/collections?q=космос").await["total"], 1);
+
+    // Подборка редакции (особая) — не в ленте и не в поиске коллекций пользователей.
+    let admin = ctx.login("admin@example.com", "admin").await;
+    ctx.expect(
+        StatusCode::OK,
+        Method::PUT,
+        &format!("/admin/collections/{space}/featured"),
+        None,
+        Some(&admin),
+    )
+    .await;
+    assert_eq!(ctx.get_public("/collections?q=космос").await["total"], 0);
+    let list = ctx.get_public("/collections").await;
+    assert!(list["items"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .all(|c| c["id"] != space.as_str()));
+    assert_eq!(list["total"], 1);
+    assert_eq!(
+        ctx.get_public("/collections/featured").await[0]["id"],
+        space.as_str()
+    );
+    // Снята отметка — снова в ленте и поиске.
+    ctx.expect(
+        StatusCode::NO_CONTENT,
+        Method::DELETE,
+        &format!("/admin/collections/{space}/featured"),
+        None,
+        Some(&admin),
+    )
+    .await;
+    assert_eq!(ctx.get_public("/collections?q=космос").await["total"], 1);
     let _ = std::fs::remove_dir_all(&dir);
 }
 
