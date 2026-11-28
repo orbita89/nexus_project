@@ -15800,7 +15800,7 @@
               "string",
               "null"
             ],
-            "description": "Раздел: `book`, `movie`, `series`, `game`, `painting`. Не задан — вся статика.",
+            "description": "Группа: `movie`, `series`, `book`, `game`, `painting`, `person`, `tag`, `studio`, `award`,\n`home`. Не задана — вся статика.",
             "example": "book"
           }
         }

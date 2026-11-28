@@ -41,6 +41,22 @@ fn spawn_publish(state: &AppState, ids: Vec<Uuid>, reason: &'static str) {
     });
 }
 
+/// Перерисовать страницы самих тегов (описание, название, старый slug после переименования или
+/// удаления — ISR получит 404 и уберёт файлы). Сущностей не касается: их пересобирает
+/// [`spawn_publish`], у которого эти адреса тоже есть, пока тег на сущностях.
+fn spawn_tag_pages(state: &AppState, slugs: Vec<String>) {
+    if !state.isr.is_enabled() {
+        return;
+    }
+    let state = state.clone();
+    tokio::spawn(async move {
+        let paths: Vec<String> = slugs.iter().map(|slug| publish::tag_path(slug)).collect();
+        if let Err(error) = state.isr.revalidate(&paths).await {
+            tracing::warn!(%error, ?paths, "tag pages: ISR revalidate failed");
+        }
+    });
+}
+
 /// Создать тег.
 #[utoipa::path(
     post, operation_id = "create_tag", path = "/admin/tags", tag = "catalog-admin",
@@ -121,6 +137,7 @@ pub async fn update(
         #[sqlx(flatten)]
         tag: Tag,
         republish: bool,
+        old_slug: String,
     }
 
     let updated: Option<Updated> = sqlx::query_as(
@@ -131,7 +148,8 @@ pub async fn update(
          FROM before WHERE tags.id = before.id
          RETURNING tags.id, tags.slug, tags.name, tags.kind, tags.description,
                    (tags.slug, tags.name, tags.kind)
-                       IS DISTINCT FROM (before.slug, before.name, before.kind) AS republish",
+                       IS DISTINCT FROM (before.slug, before.name, before.kind) AS republish,
+                   before.slug AS old_slug",
     )
     .bind(id)
     .bind(&req.slug)
@@ -142,7 +160,17 @@ pub async fn update(
     .fetch_optional(&state.db)
     .await
     .map_err(validate::conflict("slug is already taken"))?;
-    let Updated { tag, republish } = updated.ok_or(AppError::NotFound)?;
+    let Updated {
+        tag,
+        republish,
+        old_slug,
+    } = updated.ok_or(AppError::NotFound)?;
+
+    let mut pages = vec![tag.slug.clone()];
+    if old_slug != tag.slug {
+        pages.push(old_slug);
+    }
+    spawn_tag_pages(&state, pages);
 
     if republish {
         let ids = affected_entities(&state.db, TAG_ENTITIES, id).await?;
@@ -172,14 +200,13 @@ pub async fn delete(
     // Сущности запоминаются до удаления: каскад снимает тег со всех, а переотправить их документы
     // (slug тега — фильтр) и пересобрать страницы нужно уже без него.
     let ids = affected_entities(&state.db, TAG_ENTITIES, id).await?;
-    let deleted = sqlx::query("DELETE FROM tags WHERE id = $1")
+    let slug: Option<String> = sqlx::query_scalar("DELETE FROM tags WHERE id = $1 RETURNING slug")
         .bind(id)
-        .execute(&state.db)
+        .fetch_optional(&state.db)
         .await?;
-    if deleted.rows_affected() == 0 {
-        return Err(AppError::NotFound);
-    }
+    let slug = slug.ok_or(AppError::NotFound)?;
     spawn_publish(&state, ids, "tag deleted");
+    spawn_tag_pages(&state, vec![slug]);
     tracing::info!(admin_id = %admin.id, tag_id = %id, "tag deleted");
     Ok(StatusCode::NO_CONTENT)
 }

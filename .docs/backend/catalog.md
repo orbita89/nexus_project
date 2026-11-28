@@ -1326,7 +1326,10 @@ Meilisearch. Публичные страницы отдаёт фронтенд �
 2. **isr** — `POST {ISR_URL}/_isr/revalidate`, `Authorization: Bearer {ISR_SECRET}`,
    тело `{"paths": ["/films/dune-2021", "/people/denis-villeneuve"]}`, пачками по 100 путей.
    Пути — старые и новые адреса затронутых сущностей (`/films|series|books|games/{slug}`, как
-   `KINDS` фронтенда), людей (`/people/{slug}`) и студий этих сущностей (`/studios/{slug}`). Перед
+   `KINDS` фронтенда), людей (`/people/{slug}`), студий (`/studios/{slug}`) и тегов этих сущностей
+   (`/tags/{slug}`, `publish::tag_path`, по `entity_tags`; 2026-11-28). Правка тега в
+   `/admin/tags` (любое поле, в т.ч. описание) и удаление тега отдельно шлют `/tags/{slug}` — новый
+   и старый slug (`spawn_tag_pages`): у удалённого ISR получит 404 и уберёт файлы. Перед
    шагами — `studios::sync` затронутых сущностей (новые студии из `metadata`).
 
 Ошибка шага запись не отменяет и следующий шаг не останавливает: warning в лог. Meilisearch
@@ -2256,6 +2259,9 @@ JSON-тела (400, экстрактор `shared::extract::JsonBody`).
 | DELETE | `/admin/entities/{id}/relations/{to_id}?kind=...` | Убрать связь того же вида (`prequel` — со стороны сиквела, ремейк — с любой) → 204, нет — 404 |
 | POST | `/admin/people` | Добавить человека (`slug`, `full_name`, `original_name`, `birth_date`, `photo_url`, `photos`, `bio`) → 201; в индексе `people` сразу |
 | PATCH / DELETE | `/admin/people/{id}` | Изменить (`null` очищает; `photos: string[]` заменяет галерею целиком — только `https://`, до 20, порядок массива, первая главная, `[]` — фото нет; 400 — не https, пробел, больше 20; при `photos` поле `photo_url` запроса игнорируется, одно `photo_url` даёт галерею из одного фото; `original_name` — до 300 символов) / удалить вместе с участием; `fame` и документ в индексе `people` пересчитываются |
+| POST | `/admin/static/regenerate` | Пересборка статики в фоне на фронтенде (`{"all": true, "kind"}` в `POST {ISR_URL}/_isr/revalidate`): `kind` — `movie`, `series`, `book`, `game`, `painting`, `person`, `tag`, `studio`, `award`, `home` (2026-11-28: + люди, теги, студии, премии, главная) или `null` — вся статика → 202 `{started}` (`false` — уже идёт). 400 — неизвестный `kind`; 503 — ISR не настроен или фронтенд не отвечает |
+| GET | `/admin/static/status` | Ход последней пересборки (`GET {ISR_URL}/_isr/status`) → `{run}`: `kind`, `total`, `done`, `changed`, `failed[{path,status}]`, `started_at`, `finished_at`, `error`, `running`; `null` — не было с запуска фронтенда |
+| POST | `/admin/static/pages` | Перерисовать страницы сразу (до ответа): `{paths: ["/films/dune-2021", "/"]}` |
 | POST | `/admin/tags` | Создать тег: `slug`, `name`, `kind` (`genre` / `tag`, по умолчанию `tag`), `description` (до 20 000 символов, пусто — `null`) → 201 |
 | PATCH / DELETE | `/admin/tags/{id}` | Переименовать, сменить slug, `kind` или `description` (`null` стирает, пропущенное поле оставляет как было) / удалить (снимается со всех сущностей). Ответ сразу: переиндексация и ISR сущностей тега — в фоне (см. «Публикация правки тега»). Правка одного `description` не публикует ничего |
 | GET | `/admin/banners` | Все баннеры (и выключенные, и вне окна), query-параметры: `?target=` (`all`, страница `home`…`people` или `path` — баннеры с такой целью, `targets @> ...`), `?page=` (совместимость, = `target=<page>`), `?q=` (подстрока `title`, ILIKE), `limit`/`offset` → `Page<Banner>`, по `priority desc`, `position`. 400 `validation`, `field: "target"` — неизвестная цель |

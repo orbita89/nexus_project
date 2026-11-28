@@ -147,6 +147,14 @@ impl Touched {
         .bind(&self.entities)
         .fetch_all(db)
         .await?;
+        // Страницы тегов сущностей: в их списке меняется карточка (или тег снят — «до»).
+        let tags: Vec<String> = sqlx::query_scalar(
+            "SELECT DISTINCT t.slug FROM entity_tags et JOIN tags t ON t.id = et.tag_id
+             WHERE et.entity_id = ANY($1)",
+        )
+        .bind(&self.entities)
+        .fetch_all(db)
+        .await?;
         // Страницы наград: церемонии, где участвуют затронутые работы и люди, и страницы самих
         // премий из `awards`. Список раздела тоже пересобирается — на плитке премии стоят годы
         // и число церемоний.
@@ -190,6 +198,7 @@ impl Touched {
             .flat_map(|(kind, slug, parent, number)| entity_paths(*kind, slug, parent, *number))
             .chain(people.iter().map(|slug| person_path(slug)))
             .chain(studios.iter().map(|slug| studio_path(slug)))
+            .chain(tags.iter().map(|slug| tag_path(slug)))
             .chain(award_slugs.iter().map(|slug| award_path(slug)))
             .chain(
                 editions
@@ -242,6 +251,11 @@ pub fn person_path(slug: &str) -> String {
 /// Страница студии на фронтенде.
 pub fn studio_path(slug: &str) -> String {
     format!("/studios/{slug}")
+}
+
+/// Страница тега (и жанра) на фронтенде.
+pub fn tag_path(slug: &str) -> String {
+    format!("/tags/{slug}")
 }
 
 /// Список премий на фронтенде.
@@ -412,6 +426,7 @@ mod tests {
         );
         assert!(entity_paths(EntityKind::Season, "orphan", &None, Some(1)).is_empty());
         assert_eq!(person_path("denis-villeneuve"), "/people/denis-villeneuve");
+        assert_eq!(tag_path("sci-fi"), "/tags/sci-fi");
         assert_eq!(award_path("oscar"), "/awards/oscar");
         assert_eq!(award_edition_path("oscar", 2024), "/awards/oscar/2024");
     }

@@ -2756,6 +2756,20 @@ async fn admin_regenerates_static_pages_by_kind(pool: PgPool) {
     assert_eq!(status, StatusCode::ACCEPTED);
     assert_eq!(isr.bodies(), vec![json!({ "all": true, "kind": "book" })]);
 
+    // Не только разделы карточек: люди, теги, студии, премии, главная.
+    let (status, _) = ctx
+        .admin_send(
+            Method::POST,
+            "/admin/static/regenerate",
+            Some(json!({ "kind": "person" })),
+        )
+        .await;
+    assert_eq!(status, StatusCode::ACCEPTED);
+    assert_eq!(
+        isr.bodies().last(),
+        Some(&json!({ "all": true, "kind": "person" }))
+    );
+
     let (status, _) = ctx
         .admin_send(
             Method::POST,

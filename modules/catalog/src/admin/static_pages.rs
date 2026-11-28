@@ -13,13 +13,17 @@ use shared::isr::IsrError;
 use shared::{AdminUser, AppError, AppResult, AppState};
 use utoipa::ToSchema;
 
-/// Разделы со статикой карточек (`kind` сущности).
-const KINDS: [&str; 5] = ["movie", "series", "book", "game", "painting"];
+/// Группы статики, которые пересобираются отдельно: разделы карточек (`kind` сущности), люди,
+/// теги, студии, премии с церемониями и главная. Тот же список — `GROUPS` в `nexus_web/server/isr.js`.
+const KINDS: [&str; 10] = [
+    "movie", "series", "book", "game", "painting", "person", "tag", "studio", "award", "home",
+];
 
 /// Что пересобрать.
 #[derive(Debug, Deserialize, ToSchema)]
 pub struct RegenerateStatic {
-    /// Раздел: `book`, `movie`, `series`, `game`, `painting`. Не задан — вся статика.
+    /// Группа: `movie`, `series`, `book`, `game`, `painting`, `person`, `tag`, `studio`, `award`,
+    /// `home`. Не задана — вся статика.
     #[schema(example = "book")]
     pub kind: Option<String>,
 }
