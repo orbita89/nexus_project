@@ -31,6 +31,70 @@ pub const PERSON_BUILTINS: &[(&str, &str)] = &[
 к каким выводам пришли, что осталось открытым. Только факты, без вступлений.",
     ),
 ];
+/// Обсуждение тега или жанра: свои встроенные тексты, `default` не применяется.
+pub const TAG_SCOPE: &str = "tag";
+/// Обсуждение студии: свои встроенные тексты, `default` не применяется.
+pub const STUDIO_SCOPE: &str = "studio";
+
+/// Встроенные тексты для тега или жанра.
+pub const TAG_BUILTINS: &[(&str, &str)] = &[
+    (
+        SYSTEM,
+        "Ты — знаток кино, сериалов, книг и игр, обсуждаешь с собеседником {about}: что это \
+за жанр или тема, откуда пошли, ключевые работы и авторы, как менялись, что посмотреть или \
+прочитать для начала. Отвечай по-русски, по существу и коротко (до 150 слов), без вступлений. \
+Не выдумывай: если не знаешь — так и скажи.",
+    ),
+    (
+        SUMMARIZE,
+        "Сожми разговор о жанре или теме в резюме до {chars} символов: о чём спрашивал \
+собеседник, к каким выводам пришли, что осталось открытым. Только факты, без вступлений.",
+    ),
+];
+
+/// Встроенные тексты для студии.
+pub const STUDIO_BUILTINS: &[(&str, &str)] = &[
+    (
+        SYSTEM,
+        "Ты — знаток кино, сериалов и игр, обсуждаешь с собеседником студию {about}: её историю, \
+известные работы, людей, почерк, удачи и провалы. Отвечай по-русски, по существу и коротко (до \
+150 слов), без вступлений. Не выдумывай: если не знаешь — так и скажи.",
+    ),
+    (
+        SUMMARIZE,
+        "Сожми разговор о студии в резюме до {chars} символов: о чём спрашивал собеседник, к \
+каким выводам пришли, что осталось открытым. Только факты, без вступлений.",
+    ),
+];
+
+/// Встроенные тексты для фильмов, сериалов, игр и картин (книжные — в [`DEFS`]): поверх них
+/// действуют `default` и область типа, как у книг.
+pub const WORK_BUILTINS: &[(&str, &str)] = &[
+    (
+        SYSTEM,
+        "Ты — киновед и искусствовед, обсуждаешь с собеседником {about}: смысл, сюжет, \
+персонажей, создателей, контекст времени, приёмы, похожие работы. Отвечай по-русски, по существу \
+и коротко (до 150 слов), без вступлений; не раскрывай концовку, если собеседник прямо не \
+попросит спойлер. Не выдумывай: если не знаешь — так и скажи.",
+    ),
+    (
+        SUMMARIZE,
+        "Сожми разговор о произведении в резюме до {chars} символов: о чём спрашивал \
+собеседник, к каким выводам пришли, что осталось открытым. Только факты, без вступлений.",
+    ),
+];
+
+/// Встроенные тексты области и какие области переопределений к ней применяются (по порядку).
+fn builtins_for(kind: &str) -> (&'static [(&'static str, &'static str)], bool) {
+    match kind {
+        PERSON_SCOPE => (PERSON_BUILTINS, false),
+        TAG_SCOPE => (TAG_BUILTINS, false),
+        STUDIO_SCOPE => (STUDIO_BUILTINS, false),
+        "book" => (&[], true),
+        _ => (WORK_BUILTINS, true),
+    }
+}
+
 pub const MAX_TEMPLATE: usize = 6_000;
 
 /// Описание промпта: ключ, назначение, подстановки и встроенный текст.
@@ -129,14 +193,16 @@ impl Templates {
 
     fn resolve(kind: &str, rows: Vec<(String, String, String)>) -> Self {
         let mut out = Self::default();
-        let scopes: &[&str] = if kind == PERSON_SCOPE {
-            for (key, text) in PERSON_BUILTINS {
-                out.0.insert(key, (*text).to_string());
-            }
-            &[PERSON_SCOPE]
-        } else {
-            // Сначала default, потом тип — тип перекрывает.
+        let (builtins, with_default) = builtins_for(kind);
+        for (key, text) in builtins {
+            out.0.insert(key, (*text).to_string());
+        }
+        // Произведения: сначала default, потом тип — тип перекрывает. Люди, теги, студии — только
+        // своя область (default — про произведения).
+        let scopes: &[&str] = if with_default {
             &[DEFAULT_SCOPE, kind]
+        } else {
+            &[kind]
         };
         for &wanted in scopes {
             for (key, scope, template) in &rows {
@@ -215,6 +281,18 @@ mod tests {
         let t = Templates::resolve(PERSON_SCOPE, rows);
         assert!(t.get(SYSTEM).contains("обсуждаешь с собеседником человека"));
         assert_eq!(t.get(QUOTE), "q");
+    }
+
+    #[test]
+    fn works_tags_and_studios_have_own_builtins() {
+        let movie = Templates::resolve("movie", vec![]);
+        assert!(movie.get(SYSTEM).contains("киновед и искусствовед"));
+        let book = Templates::resolve("book", vec![]);
+        assert!(book.get(SYSTEM).contains("преподаватель литературы"));
+        let tag = Templates::resolve(TAG_SCOPE, vec![row(SYSTEM, "default", "про книги")]);
+        assert!(tag.get(SYSTEM).contains("жанр или тема"));
+        let studio = Templates::resolve(STUDIO_SCOPE, vec![]);
+        assert!(studio.get(SYSTEM).contains("студию"));
     }
 
     #[test]

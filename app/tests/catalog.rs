@@ -3715,6 +3715,42 @@ async fn search_sorts_by_nexus_ratings(pool: PgPool) {
         let page = ctx.get_ok(&format!("/search?q=dune&sort={sort}")).await;
         assert_eq!(slugs(&page)[0], "dune-novel", "{sort}: {page}");
     }
+
+    // Оценка Nexus — прямо в строке выдачи (колонка слоя Б): карточкам не нужен запрос оценок.
+    let item = |page: &Value, slug: &str| -> Value {
+        page["items"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .find(|i| i["slug"] == slug)
+            .cloned()
+            .unwrap_or_else(|| panic!("{slug} not in {page}"))
+    };
+    let page = ctx.get_ok("/search?q=dune").await;
+    assert_eq!(
+        item(&page, "dune-novel")["nexus_rating"],
+        json!({ "average": 5.0, "count": 2 })
+    );
+    assert!(
+        item(&page, "dune-2021").get("nexus_rating").is_none(),
+        "{page}"
+    );
+
+    // Точечная правка в памяти — как на проде, где слой Б не пересобирается: видна сразу.
+    ctx.state
+        .ratings
+        .set(&[(dune, stats(8.25, 4))])
+        .await
+        .unwrap();
+    let (_, applied) = catalog::search::apply_card_ratings(&ctx.state, None)
+        .await
+        .unwrap();
+    assert!(applied >= 1);
+    let page = ctx.get_ok("/search?q=dune").await;
+    assert_eq!(
+        item(&page, "dune-2021")["nexus_rating"],
+        json!({ "average": 8.3, "count": 4 })
+    );
 }
 
 /// Фасеты наград в индексе: фильтр «есть „Оскар“», год церемонии и сортировка по числу наград.

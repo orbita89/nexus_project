@@ -29,6 +29,10 @@ pub struct EntityState {
     /// Своя оценка 1–10 (из рецензии).
     #[serde(skip_serializing_if = "Option::is_none")]
     pub rating: Option<i16>,
+    /// Своя рецензия есть (с оценкой, текстом или обоими): нет — карточке незачем спрашивать
+    /// `GET /entities/{slug}/review` (он ответил бы 404).
+    #[serde(skip_serializing_if = "std::ops::Not::not")]
+    pub review: bool,
     /// Своя заметка.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub note: Option<String>,
@@ -151,12 +155,11 @@ async fn snapshot(state: &AppState, user: Uuid, version: i64) -> AppResult<MySta
             .bind(user)
             .fetch_all(db)
             .await?;
-    let ratings: Vec<(Uuid, i16)> = sqlx::query_as(
-        "SELECT entity_id, rating FROM reviews WHERE user_id = $1 AND rating IS NOT NULL",
-    )
-    .bind(user)
-    .fetch_all(db)
-    .await?;
+    let ratings: Vec<(Uuid, Option<i16>)> =
+        sqlx::query_as("SELECT entity_id, rating FROM reviews WHERE user_id = $1")
+            .bind(user)
+            .fetch_all(db)
+            .await?;
     let reactions: Vec<(Uuid, String)> = sqlx::query_as(
         "SELECT entity_id, emoji FROM entity_reactions WHERE user_id = $1 ORDER BY created_at",
     )
@@ -247,7 +250,9 @@ async fn snapshot(state: &AppState, user: Uuid, version: i64) -> AppResult<MySta
     }
     for (id, rating) in ratings {
         if let Some(slug) = slug_of(&id) {
-            entities.entry(slug).or_default().rating = Some(rating);
+            let state = entities.entry(slug).or_default();
+            state.review = true;
+            state.rating = rating;
         }
     }
     for (id, emoji) in reactions {

@@ -184,6 +184,7 @@ services:
       - ./nginx.conf:/etc/nginx/conf.d/default.conf:ro
       - ./proxy_common.conf:/etc/nginx/proxy_common.conf:ro
       - ./covers_cache.conf:/etc/nginx/covers_cache.conf:ro
+      - ./api_micro.conf:/etc/nginx/api_micro.conf:ro
       # Кэш обложек книг (`/covers/...`, nginx.conf).
       - coverscache:/var/cache/nginx/covers
       # Обложки книг библиотеки Cassandra (`/covers/books/...`): файлы из тома приложения.

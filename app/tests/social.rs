@@ -502,6 +502,7 @@ async fn rating_summary(pool: PgPool) {
             "average": null, "count": 0, "distribution": [0, 0, 0, 0, 0, 0, 0, 0, 0, 0],
             "reactions": { "fire": 0, "sad": 0, "think": 0, "bored": 0 },
             "reaction_items": [], "likes_count": 0,
+            "chat_messages": 0, "chat_messages_24h": 0, "threads_count": 0,
         })
     );
 
@@ -523,6 +524,7 @@ async fn rating_summary(pool: PgPool) {
             "average": 8.7, "count": 3, "distribution": [0, 0, 0, 0, 0, 0, 0, 2, 0, 1],
             "reactions": { "fire": 0, "sad": 0, "think": 0, "bored": 0 },
             "reaction_items": [], "likes_count": 0,
+            "chat_messages": 0, "chat_messages_24h": 0, "threads_count": 0,
         })
     );
 
@@ -5633,5 +5635,20 @@ async fn my_state_snapshot_with_etag(pool: PgPool) {
     assert_eq!(
         changed.json()["entities"]["dune-2021"],
         json!({ "mark": "later", "watching": true })
+    );
+
+    // Рецензия без оценки — признак `review` (карточке не нужен GET …/review с 404), оценки нет.
+    let reviewed = ctx
+        .send(
+            Method::PUT,
+            "/entities/dune-2021/review",
+            Some(json!({ "body": "Текст без оценки" })),
+            Some(&alice),
+        )
+        .await;
+    assert!(reviewed.status.is_success(), "{}", reviewed.status);
+    assert_eq!(
+        get(None).await.json()["entities"]["dune-2021"],
+        json!({ "mark": "later", "watching": true, "review": true })
     );
 }

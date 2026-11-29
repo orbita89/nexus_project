@@ -7802,6 +7802,141 @@
         }
       }
     },
+    "/api/v1/catalog/entities/{slug}/tutor": {
+      "get": {
+        "tags": [
+          "ai-tutor"
+        ],
+        "summary": "Свои обсуждения произведения любого вида (фильм, сериал, книга, игра, картина), свежие сверху.",
+        "operationId": "list_entity_ai_threads",
+        "parameters": [
+          {
+            "name": "slug",
+            "in": "path",
+            "description": "slug произведения",
+            "required": true,
+            "schema": {
+              "type": "string"
+            },
+            "example": "dune-2021"
+          }
+        ],
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "array",
+                  "items": {
+                    "$ref": "#/components/schemas/AiThread"
+                  }
+                }
+              }
+            }
+          },
+          "401": {
+            "description": "Нет токена",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          },
+          "404": {
+            "description": "Произведение не найдено",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          }
+        },
+        "security": [
+          {
+            "bearer": []
+          }
+        ]
+      },
+      "post": {
+        "tags": [
+          "ai-tutor"
+        ],
+        "summary": "Начать обсуждение произведения любого вида.",
+        "operationId": "create_entity_ai_thread",
+        "parameters": [
+          {
+            "name": "slug",
+            "in": "path",
+            "description": "slug произведения",
+            "required": true,
+            "schema": {
+              "type": "string"
+            },
+            "example": "dune-2021"
+          }
+        ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/CreateAiThread"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "201": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/AiThread"
+                }
+              }
+            }
+          },
+          "401": {
+            "description": "Нет токена",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          },
+          "404": {
+            "description": "Произведение не найдено",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          },
+          "409": {
+            "description": "Слишком много обсуждений",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          }
+        },
+        "security": [
+          {
+            "bearer": []
+          }
+        ]
+      }
+    },
     "/api/v1/catalog/me/ai-providers": {
       "get": {
         "tags": [
@@ -9297,6 +9432,141 @@
         }
       }
     },
+    "/api/v1/catalog/studios/{slug}/tutor": {
+      "get": {
+        "tags": [
+          "ai-tutor"
+        ],
+        "summary": "Свои обсуждения студии, свежие сверху.",
+        "operationId": "list_studio_ai_threads",
+        "parameters": [
+          {
+            "name": "slug",
+            "in": "path",
+            "description": "slug студии",
+            "required": true,
+            "schema": {
+              "type": "string"
+            },
+            "example": "legendary-pictures"
+          }
+        ],
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "array",
+                  "items": {
+                    "$ref": "#/components/schemas/AiThread"
+                  }
+                }
+              }
+            }
+          },
+          "401": {
+            "description": "Нет токена",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          },
+          "404": {
+            "description": "Студия не найдена",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          }
+        },
+        "security": [
+          {
+            "bearer": []
+          }
+        ]
+      },
+      "post": {
+        "tags": [
+          "ai-tutor"
+        ],
+        "summary": "Начать обсуждение студии.",
+        "operationId": "create_studio_ai_thread",
+        "parameters": [
+          {
+            "name": "slug",
+            "in": "path",
+            "description": "slug студии",
+            "required": true,
+            "schema": {
+              "type": "string"
+            },
+            "example": "legendary-pictures"
+          }
+        ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/CreateAiThread"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "201": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/AiThread"
+                }
+              }
+            }
+          },
+          "401": {
+            "description": "Нет токена",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          },
+          "404": {
+            "description": "Студия не найдена",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          },
+          "409": {
+            "description": "Слишком много обсуждений",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          }
+        },
+        "security": [
+          {
+            "bearer": []
+          }
+        ]
+      }
+    },
     "/api/v1/catalog/tags": {
       "get": {
         "tags": [
@@ -9407,6 +9677,141 @@
             }
           }
         }
+      }
+    },
+    "/api/v1/catalog/tags/{slug}/tutor": {
+      "get": {
+        "tags": [
+          "ai-tutor"
+        ],
+        "summary": "Свои обсуждения тега или жанра, свежие сверху.",
+        "operationId": "list_tag_ai_threads",
+        "parameters": [
+          {
+            "name": "slug",
+            "in": "path",
+            "description": "slug тега или жанра",
+            "required": true,
+            "schema": {
+              "type": "string"
+            },
+            "example": "horror"
+          }
+        ],
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "array",
+                  "items": {
+                    "$ref": "#/components/schemas/AiThread"
+                  }
+                }
+              }
+            }
+          },
+          "401": {
+            "description": "Нет токена",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          },
+          "404": {
+            "description": "Тег не найден",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          }
+        },
+        "security": [
+          {
+            "bearer": []
+          }
+        ]
+      },
+      "post": {
+        "tags": [
+          "ai-tutor"
+        ],
+        "summary": "Начать обсуждение тега или жанра.",
+        "operationId": "create_tag_ai_thread",
+        "parameters": [
+          {
+            "name": "slug",
+            "in": "path",
+            "description": "slug тега или жанра",
+            "required": true,
+            "schema": {
+              "type": "string"
+            },
+            "example": "horror"
+          }
+        ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/CreateAiThread"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "201": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/AiThread"
+                }
+              }
+            }
+          },
+          "401": {
+            "description": "Нет токена",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          },
+          "404": {
+            "description": "Тег не найден",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          },
+          "409": {
+            "description": "Слишком много обсуждений",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          }
+        },
+        "security": [
+          {
+            "bearer": []
+          }
+        ]
       }
     },
     "/api/v1/catalog/tutor/{id}": {
@@ -10136,7 +10541,7 @@
                 "oneOf": [
                   {
                     "$ref": "#/components/schemas/EntityRef",
-                    "description": "Книга; `null` — обсуждение человека."
+                    "description": "Произведение (любого вида). Цель обсуждения — ровно одно из `entity`, `person`, `tag`,\n`studio`, остальные `null`."
                   },
                   {
                     "type": "null"
@@ -10153,7 +10558,29 @@
                 "oneOf": [
                   {
                     "$ref": "#/components/schemas/PersonRef",
-                    "description": "Человек каталога; `null` — обсуждение книги."
+                    "description": "Человек каталога."
+                  },
+                  {
+                    "type": "null"
+                  }
+                ]
+              },
+              "studio": {
+                "oneOf": [
+                  {
+                    "$ref": "#/components/schemas/StudioRef",
+                    "description": "Студия."
+                  },
+                  {
+                    "type": "null"
+                  }
+                ]
+              },
+              "tag": {
+                "oneOf": [
+                  {
+                    "$ref": "#/components/schemas/TagRef",
+                    "description": "Тег или жанр."
                   },
                   {
                     "type": "null"
@@ -10177,7 +10604,7 @@
                 "oneOf": [
                   {
                     "$ref": "#/components/schemas/EntityRef",
-                    "description": "Книга; `null` — обсуждение человека."
+                    "description": "Произведение (любого вида). Цель обсуждения — ровно одно из `entity`, `person`, `tag`,\n`studio`, остальные `null`."
                   },
                   {
                     "type": "null"
@@ -10188,7 +10615,29 @@
                 "oneOf": [
                   {
                     "$ref": "#/components/schemas/PersonRef",
-                    "description": "Человек каталога; `null` — обсуждение книги."
+                    "description": "Человек каталога."
+                  },
+                  {
+                    "type": "null"
+                  }
+                ]
+              },
+              "studio": {
+                "oneOf": [
+                  {
+                    "$ref": "#/components/schemas/StudioRef",
+                    "description": "Студия."
+                  },
+                  {
+                    "type": "null"
+                  }
+                ]
+              },
+              "tag": {
+                "oneOf": [
+                  {
+                    "$ref": "#/components/schemas/TagRef",
+                    "description": "Тег или жанр."
                   },
                   {
                     "type": "null"
@@ -12398,6 +12847,17 @@
           "kind": {
             "$ref": "#/components/schemas/EntityKind"
           },
+          "nexus_rating": {
+            "oneOf": [
+              {
+                "$ref": "#/components/schemas/RatingBrief",
+                "description": "Оценка Nexus (средняя 1–10 до 0.1 и число) — в выдаче поиска (`GET /search`, из индекса,\nотстаёт от записи до минуты): карточкам не нужен отдельный запрос оценок. Оценок нет или\nсписок из БД — поля нет."
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
           "original_title": {
             "type": [
               "string",
@@ -14334,7 +14794,7 @@
                       "oneOf": [
                         {
                           "$ref": "#/components/schemas/EntityRef",
-                          "description": "Книга; `null` — обсуждение человека."
+                          "description": "Произведение (любого вида). Цель обсуждения — ровно одно из `entity`, `person`, `tag`,\n`studio`, остальные `null`."
                         },
                         {
                           "type": "null"
@@ -14345,7 +14805,29 @@
                       "oneOf": [
                         {
                           "$ref": "#/components/schemas/PersonRef",
-                          "description": "Человек каталога; `null` — обсуждение книги."
+                          "description": "Человек каталога."
+                        },
+                        {
+                          "type": "null"
+                        }
+                      ]
+                    },
+                    "studio": {
+                      "oneOf": [
+                        {
+                          "$ref": "#/components/schemas/StudioRef",
+                          "description": "Студия."
+                        },
+                        {
+                          "type": "null"
+                        }
+                      ]
+                    },
+                    "tag": {
+                      "oneOf": [
+                        {
+                          "$ref": "#/components/schemas/TagRef",
+                          "description": "Тег или жанр."
                         },
                         {
                           "type": "null"
@@ -14835,6 +15317,17 @@
                 },
                 "kind": {
                   "$ref": "#/components/schemas/EntityKind"
+                },
+                "nexus_rating": {
+                  "oneOf": [
+                    {
+                      "$ref": "#/components/schemas/RatingBrief",
+                      "description": "Оценка Nexus (средняя 1–10 до 0.1 и число) — в выдаче поиска (`GET /search`, из индекса,\nотстаёт от записи до минуты): карточкам не нужен отдельный запрос оценок. Оценок нет или\nсписок из БД — поля нет."
+                    },
+                    {
+                      "type": "null"
+                    }
+                  ]
                 },
                 "original_title": {
                   "type": [
@@ -17619,6 +18112,35 @@
           "genre",
           "tag"
         ]
+      },
+      "TagRef": {
+        "type": "object",
+        "description": "Тег или жанр каталога в чужих ответах.",
+        "required": [
+          "id",
+          "slug",
+          "name",
+          "kind"
+        ],
+        "properties": {
+          "id": {
+            "type": "string",
+            "format": "uuid"
+          },
+          "kind": {
+            "type": "string",
+            "description": "`genre` или `tag`.",
+            "example": "genre"
+          },
+          "name": {
+            "type": "string",
+            "example": "Научная фантастика"
+          },
+          "slug": {
+            "type": "string",
+            "example": "sci-fi"
+          }
+        }
       },
       "TagWithCount": {
         "type": "object",

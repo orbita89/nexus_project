@@ -380,3 +380,60 @@ async fn tutor_discusses_people(pool: PgPool) {
     let own = send(&state, Method::GET, "/me/tutor", None, &alice).await;
     assert_eq!(own.json()["items"][0]["person"]["slug"], "denis-villeneuve");
 }
+
+/// Обсуждение с ИИ есть у всех: произведение любого вида (`/entities/{slug}/tutor`), тег или жанр
+/// (`/tags/…`), студия (`/studios/…`). В деталях и в профиле — своя цель, остальные `null`.
+#[sqlx::test(migrator = "nexus::MIGRATOR", fixtures("catalog"))]
+async fn tutor_discusses_works_tags_and_studios(pool: PgPool) {
+    sqlx::query("INSERT INTO studios (slug, name) VALUES ('legendary', 'Legendary Pictures')")
+        .execute(&pool)
+        .await
+        .unwrap();
+    let state = state(pool);
+    let alice = token(&state, "alice@example.com").await;
+
+    for (path, missing) in [
+        ("/entities/dune-2021/tutor", "/entities/nothing-here/tutor"),
+        ("/tags/sci-fi/tutor", "/tags/nothing-here/tutor"),
+        ("/studios/legendary/tutor", "/studios/nothing-here/tutor"),
+    ] {
+        let none = send(&state, Method::POST, missing, Some(json!({})), &alice).await;
+        assert_eq!(none.status, StatusCode::NOT_FOUND, "{missing}");
+        let created = send(&state, Method::POST, path, Some(json!({})), &alice).await;
+        assert_eq!(
+            created.status,
+            StatusCode::CREATED,
+            "{path}: {:?}",
+            created.json()
+        );
+        let list = send(&state, Method::GET, path, None, &alice).await;
+        assert_eq!(list.json().as_array().unwrap().len(), 1, "{path}");
+    }
+
+    // Старый путь книг — по-прежнему только книги.
+    let movie_as_book = send(
+        &state,
+        Method::POST,
+        "/books/dune-2021/tutor",
+        Some(json!({})),
+        &alice,
+    )
+    .await;
+    assert_eq!(movie_as_book.status, StatusCode::NOT_FOUND);
+
+    let own = send(&state, Method::GET, "/me/tutor", None, &alice).await;
+    let own = own.json();
+    assert_eq!(own["total"], 3);
+    let items = own["items"].as_array().unwrap();
+    let has = |field: &str, slug: &str| items.iter().any(|t| t[field]["slug"] == slug);
+    assert!(has("entity", "dune-2021"), "{own}");
+    assert!(has("tag", "sci-fi"), "{own}");
+    assert!(has("studio", "legendary"), "{own}");
+
+    let tag_thread = items.iter().find(|t| !t["tag"].is_null()).unwrap();
+    let id = tag_thread["id"].as_str().unwrap();
+    let detail = send(&state, Method::GET, &format!("/tutor/{id}"), None, &alice).await;
+    let detail = detail.json();
+    assert_eq!(detail["tag"]["slug"], "sci-fi");
+    assert!(detail["entity"].is_null() && detail["person"].is_null() && detail["studio"].is_null());
+}

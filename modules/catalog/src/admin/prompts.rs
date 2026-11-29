@@ -84,7 +84,11 @@ pub struct AiPromptPreview {
 fn scopes() -> Vec<String> {
     std::iter::once(DEFAULT_SCOPE)
         .chain(EntityKind::ALL.iter().map(|k| k.as_str()))
-        .chain(std::iter::once(crate::tutor::templates::PERSON_SCOPE))
+        .chain([
+            crate::tutor::templates::PERSON_SCOPE,
+            crate::tutor::templates::TAG_SCOPE,
+            crate::tutor::templates::STUDIO_SCOPE,
+        ])
         .map(String::from)
         .collect()
 }

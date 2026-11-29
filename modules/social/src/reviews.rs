@@ -113,6 +113,14 @@ pub async fn rating(
             .bind(entity.id)
             .fetch_one(&state.db)
             .await?;
+    (summary.chat_messages, summary.chat_messages_24h) =
+        crate::chat::entity_room_counts(&state, entity.id).await?;
+    // Темы форума — как total у `GET /entities/{slug}/threads` (связь темы с произведением).
+    summary.threads_count =
+        sqlx::query_scalar("SELECT count(*) FROM forum_thread_entities WHERE entity_id = $1")
+            .bind(entity.id)
+            .fetch_one(&state.db)
+            .await?;
     Ok(Json(summary))
 }
 
@@ -196,6 +204,9 @@ fn summary(counts: &[(i16, i64)]) -> RatingSummary {
         reactions: Reactions::default(),
         reaction_items: Vec::new(),
         likes_count: 0,
+        chat_messages: 0,
+        chat_messages_24h: 0,
+        threads_count: 0,
     }
 }
 

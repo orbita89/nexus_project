@@ -1,4 +1,5 @@
-//! Обсуждения с ИИ книги или человека каталога (`ai_threads`, `ai_messages`): только свои, только вошедшим.
+//! Обсуждения с ИИ произведения, человека, тега/жанра или студии (`ai_threads`, `ai_messages`):
+//! только свои, только вошедшим.
 //!
 //! Вопрос — `POST /tutor/{id}/messages`, ответ — потоком (SSE): события `delta` (кусок текста),
 //! `done` (ответ сохранён) или `error`. Ответ сохраняется, даже если читатель закрыл вкладку.
@@ -14,14 +15,19 @@ use chrono::{DateTime, Utc};
 use futures_util::Stream;
 use serde::{Deserialize, Serialize};
 use serde_json::json;
-use shared::directory::{EntityRef, PersonRef};
+use shared::directory::{EntityRef, PersonRef, TagRef};
 use shared::error::ErrorBody;
 use shared::extract::{JsonBody, Path, Query};
 use shared::pagination::{page_bounds, Page};
 use shared::{AppError, AppResult, AppState, AuthUser};
+use std::collections::HashMap;
 use tokio::sync::mpsc;
 use utoipa::{IntoParams, ToSchema};
 use uuid::Uuid;
+
+// Своя схема студии каталога (slug, name, logo_url): `shared::directory::StudioRef` под тем же
+// именем перекрыл бы её в контракте API.
+use crate::studios::StudioRef;
 
 use super::llm;
 use super::prompt::{self, Book, Person, Stored};
@@ -52,10 +58,15 @@ const THREAD_COLUMNS: &str =
 /// Обсуждение в своём списке (профиль): то же плюс его цель — книга или человек.
 #[derive(Debug, Serialize, ToSchema)]
 pub struct AiThreadWithEntity {
-    /// Книга; `null` — обсуждение человека.
+    /// Произведение (любого вида). Цель обсуждения — ровно одно из `entity`, `person`, `tag`,
+    /// `studio`, остальные `null`.
     pub entity: Option<EntityRef>,
-    /// Человек каталога; `null` — обсуждение книги.
+    /// Человек каталога.
     pub person: Option<PersonRef>,
+    /// Тег или жанр.
+    pub tag: Option<TagRef>,
+    /// Студия.
+    pub studio: Option<StudioRef>,
     #[serde(flatten)]
     pub thread: AiThread,
 }
@@ -75,10 +86,15 @@ pub struct AiMessage {
 /// Обсуждение целиком: цель (книга или человек) и все сообщения.
 #[derive(Debug, Serialize, ToSchema)]
 pub struct AiThreadDetail {
-    /// Книга; `null` — обсуждение человека.
+    /// Произведение (любого вида). Цель обсуждения — ровно одно из `entity`, `person`, `tag`,
+    /// `studio`, остальные `null`.
     pub entity: Option<EntityRef>,
-    /// Человек каталога; `null` — обсуждение книги.
+    /// Человек каталога.
     pub person: Option<PersonRef>,
+    /// Тег или жанр.
+    pub tag: Option<TagRef>,
+    /// Студия.
+    pub studio: Option<StudioRef>,
     #[serde(flatten)]
     pub thread: AiThread,
     pub messages: Vec<AiMessage>,
@@ -111,45 +127,71 @@ pub struct AiThreadsQuery {
     pub offset: Option<i64>,
 }
 
-/// Книга для обсуждения: id и то, что нужно промпту.
-struct BookInfo {
+/// Произведение для обсуждения: id, вид и то, что нужно промпту (название, создатели, год).
+struct WorkInfo {
     id: Uuid,
+    kind: String,
     book: Book,
 }
 
-async fn book(state: &AppState, slug: &str) -> AppResult<BookInfo> {
-    let row: Option<(Uuid, String, Option<i32>)> = sqlx::query_as(
-        "SELECT id, title, extract(year FROM release_date)::int
-         FROM entities WHERE slug = $1 AND kind = 'book'",
+/// Произведение по slug; `only_book` — только книга (старый путь `/books/{slug}/tutor`).
+async fn work(state: &AppState, slug: &str, only_book: bool) -> AppResult<WorkInfo> {
+    let row: Option<(Uuid, String, String, Option<i32>)> = sqlx::query_as(
+        "SELECT id, kind::text, title, extract(year FROM release_date)::int
+         FROM entities WHERE slug = $1 AND ($2 = false OR kind = 'book')",
     )
     .bind(slug)
+    .bind(only_book)
     .fetch_optional(&state.db)
     .await?;
-    let (id, title, year) = row.ok_or(AppError::NotFound)?;
-    book_by_id(state, id, title, year).await
+    let (id, kind, title, year) = row.ok_or(AppError::NotFound)?;
+    work_by_id(state, id, kind, title, year).await
 }
 
-async fn book_by_id(
+/// Создатели в подпись промпта: автор книги, режиссёр и создатель, художник; первые три по порядку.
+async fn work_by_id(
     state: &AppState,
     id: Uuid,
+    kind: String,
     title: String,
     year: Option<i32>,
-) -> AppResult<BookInfo> {
+) -> AppResult<WorkInfo> {
     let authors: Vec<String> = sqlx::query_scalar(
         "SELECT p.full_name FROM entity_credits c JOIN people p ON p.id = c.person_id
-         WHERE c.entity_id = $1 AND c.role = 'author' ORDER BY c.position LIMIT 3",
+         WHERE c.entity_id = $1 AND c.role IN ('author', 'director', 'creator', 'artist')
+         ORDER BY c.position LIMIT 3",
     )
     .bind(id)
     .fetch_all(&state.db)
     .await?;
-    Ok(BookInfo {
+    Ok(WorkInfo {
         id,
+        kind,
         book: Book {
             title,
             authors,
             year,
         },
     })
+}
+
+/// Тег или жанр по slug: id и подпись для промпта («жанр «Хоррор»»).
+async fn tag(state: &AppState, slug: &str) -> AppResult<(Uuid, String)> {
+    let row: Option<(Uuid, String)> = sqlx::query_as("SELECT id, name FROM tags WHERE slug = $1")
+        .bind(slug)
+        .fetch_optional(&state.db)
+        .await?;
+    row.ok_or(AppError::NotFound)
+}
+
+/// Студия по slug: id и название.
+async fn studio(state: &AppState, slug: &str) -> AppResult<(Uuid, String)> {
+    let row: Option<(Uuid, String)> =
+        sqlx::query_as("SELECT id, name FROM studios WHERE slug = $1")
+            .bind(slug)
+            .fetch_optional(&state.db)
+            .await?;
+    row.ok_or(AppError::NotFound)
 }
 
 /// Человек для обсуждения: id и то, что нужно промпту.
@@ -172,34 +214,107 @@ async fn person(state: &AppState, slug: &str) -> AppResult<(Uuid, Person)> {
     ))
 }
 
-/// Цель обсуждения: ровно одно из двух (CHECK `ai_threads_one_target`).
-#[derive(Debug, Clone, Copy, sqlx::FromRow)]
+/// Цель обсуждения: ровно одно из четырёх (CHECK `ai_threads_one_target`).
+#[derive(Debug, Clone, Copy, Default, sqlx::FromRow)]
 struct Target {
     entity_id: Option<Uuid>,
     person_id: Option<Uuid>,
+    tag_id: Option<Uuid>,
+    studio_id: Option<Uuid>,
 }
 
-/// Книги и люди обсуждений — справочниками, по запросу на вид.
-async fn target_refs(
-    state: &AppState,
-    targets: &[Target],
-) -> AppResult<(
-    std::collections::HashMap<Uuid, EntityRef>,
-    std::collections::HashMap<Uuid, PersonRef>,
-)> {
-    let entity_ids: Vec<Uuid> = targets.iter().filter_map(|t| t.entity_id).collect();
-    let person_ids: Vec<Uuid> = targets.iter().filter_map(|t| t.person_id).collect();
-    let entities = if entity_ids.is_empty() {
-        Default::default()
-    } else {
-        state.entities.by_ids(&entity_ids).await?
-    };
-    let people = if person_ids.is_empty() {
-        Default::default()
-    } else {
-        state.people.by_ids(&person_ids).await?
-    };
-    Ok((entities, people))
+const TARGET_COLUMNS: &str = "entity_id, person_id, tag_id, studio_id";
+
+/// Справочники целей обсуждений: по запросу на вид.
+#[derive(Default)]
+struct Refs {
+    entities: HashMap<Uuid, EntityRef>,
+    people: HashMap<Uuid, PersonRef>,
+    tags: HashMap<Uuid, TagRef>,
+    studios: HashMap<Uuid, StudioRef>,
+}
+
+/// Цель одного обсуждения, развёрнутая в ссылки; скрытую или удалённую справочник не вернёт.
+struct Resolved {
+    entity: Option<EntityRef>,
+    person: Option<PersonRef>,
+    tag: Option<TagRef>,
+    studio: Option<StudioRef>,
+}
+
+impl Resolved {
+    fn found(&self) -> bool {
+        self.entity.is_some()
+            || self.person.is_some()
+            || self.tag.is_some()
+            || self.studio.is_some()
+    }
+}
+
+impl Refs {
+    fn of(&self, t: &Target) -> Resolved {
+        Resolved {
+            entity: t.entity_id.and_then(|id| self.entities.get(&id).cloned()),
+            person: t.person_id.and_then(|id| self.people.get(&id).cloned()),
+            tag: t.tag_id.and_then(|id| self.tags.get(&id).cloned()),
+            studio: t.studio_id.and_then(|id| self.studios.get(&id).cloned()),
+        }
+    }
+}
+
+async fn target_refs(state: &AppState, targets: &[Target]) -> AppResult<Refs> {
+    let ids =
+        |f: fn(&Target) -> Option<Uuid>| -> Vec<Uuid> { targets.iter().filter_map(f).collect() };
+    let (entity_ids, person_ids, tag_ids, studio_ids) = (
+        ids(|t| t.entity_id),
+        ids(|t| t.person_id),
+        ids(|t| t.tag_id),
+        ids(|t| t.studio_id),
+    );
+    let mut refs = Refs::default();
+    if !entity_ids.is_empty() {
+        refs.entities = state.entities.by_ids(&entity_ids).await?;
+    }
+    if !person_ids.is_empty() {
+        refs.people = state.people.by_ids(&person_ids).await?;
+    }
+    if !tag_ids.is_empty() {
+        refs.tags = state.tags.by_ids(&tag_ids).await?;
+    }
+    if !studio_ids.is_empty() {
+        // Студии — свои (каталога): справочник в shared не нужен.
+        let rows: Vec<(Uuid, String, String, Option<String>)> =
+            sqlx::query_as("SELECT id, slug, name, logo_url FROM studios WHERE id = ANY($1)")
+                .bind(&studio_ids)
+                .fetch_all(&state.db)
+                .await?;
+        refs.studios = rows
+            .into_iter()
+            .map(|(id, slug, name, logo_url)| {
+                (
+                    id,
+                    StudioRef {
+                        slug,
+                        name,
+                        logo_url,
+                    },
+                )
+            })
+            .collect();
+    }
+    Ok(refs)
+}
+
+/// Свои обсуждения одной цели (`column` — столбец цели), свежие сверху.
+async fn list_by(state: &AppState, user: Uuid, column: &str, id: Uuid) -> AppResult<Vec<AiThread>> {
+    Ok(sqlx::query_as(&format!(
+        "SELECT {THREAD_COLUMNS} FROM ai_threads WHERE user_id = $1 AND {column} = $2
+         ORDER BY updated_at DESC LIMIT 100"
+    ))
+    .bind(user)
+    .bind(id)
+    .fetch_all(&state.db)
+    .await?)
 }
 
 /// Своё обсуждение и его цель, summary, summarized.
@@ -218,7 +333,7 @@ async fn own_thread(
         summarized: i32,
     }
     let row: Option<Row> = sqlx::query_as(&format!(
-        "SELECT {THREAD_COLUMNS}, entity_id, person_id, summary, summarized
+        "SELECT {THREAD_COLUMNS}, {TARGET_COLUMNS}, summary, summarized
          FROM ai_threads WHERE id = $1 AND user_id = $2"
     ))
     .bind(id)
@@ -251,12 +366,14 @@ async fn insert_thread(
         .map(|t| prompt::clip(t, 200))
         .unwrap_or_else(|| "Обсуждение".into());
     Ok(sqlx::query_as(&format!(
-        "INSERT INTO ai_threads (user_id, entity_id, person_id, title) VALUES ($1, $2, $3, $4)
+        "INSERT INTO ai_threads (user_id, {TARGET_COLUMNS}, title) VALUES ($1, $2, $3, $4, $5, $6)
          RETURNING {THREAD_COLUMNS}"
     ))
     .bind(user)
     .bind(target.entity_id)
     .bind(target.person_id)
+    .bind(target.tag_id)
+    .bind(target.studio_id)
     .bind(&title)
     .fetch_one(&state.db)
     .await?)
@@ -278,16 +395,8 @@ pub async fn list_book(
     user: AuthUser,
     Path(slug): Path<String>,
 ) -> AppResult<Json<Vec<AiThread>>> {
-    let info = book(&state, &slug).await?;
-    let rows = sqlx::query_as(&format!(
-        "SELECT {THREAD_COLUMNS} FROM ai_threads WHERE user_id = $1 AND entity_id = $2
-         ORDER BY updated_at DESC LIMIT 100"
-    ))
-    .bind(user.id)
-    .bind(info.id)
-    .fetch_all(&state.db)
-    .await?;
-    Ok(Json(rows))
+    let info = work(&state, &slug, true).await?;
+    Ok(Json(list_by(&state, user.id, "entity_id", info.id).await?))
 }
 
 /// Начать обсуждение книги.
@@ -309,10 +418,154 @@ pub async fn create(
     Path(slug): Path<String>,
     JsonBody(req): JsonBody<CreateAiThread>,
 ) -> AppResult<(StatusCode, Json<AiThread>)> {
-    let info = book(&state, &slug).await?;
+    let info = work(&state, &slug, true).await?;
     let target = Target {
         entity_id: Some(info.id),
-        person_id: None,
+        ..Target::default()
+    };
+    let row = insert_thread(&state, user.id, target, req.title.as_deref()).await?;
+    Ok((StatusCode::CREATED, Json(row)))
+}
+
+/// Свои обсуждения произведения любого вида (фильм, сериал, книга, игра, картина), свежие сверху.
+#[utoipa::path(
+    get, operation_id = "list_entity_ai_threads", path = "/entities/{slug}/tutor", tag = "ai-tutor",
+    security(("bearer" = [])),
+    params(("slug" = String, Path, description = "slug произведения", example = "dune-2021")),
+    responses(
+        (status = 200, body = Vec<AiThread>),
+        (status = 401, description = "Нет токена", body = ErrorBody),
+        (status = 404, description = "Произведение не найдено", body = ErrorBody),
+    )
+)]
+pub async fn list_entity(
+    State(state): State<AppState>,
+    user: AuthUser,
+    Path(slug): Path<String>,
+) -> AppResult<Json<Vec<AiThread>>> {
+    let info = work(&state, &slug, false).await?;
+    Ok(Json(list_by(&state, user.id, "entity_id", info.id).await?))
+}
+
+/// Начать обсуждение произведения любого вида.
+#[utoipa::path(
+    post, operation_id = "create_entity_ai_thread", path = "/entities/{slug}/tutor", tag = "ai-tutor",
+    security(("bearer" = [])),
+    params(("slug" = String, Path, description = "slug произведения", example = "dune-2021")),
+    request_body = CreateAiThread,
+    responses(
+        (status = 201, body = AiThread),
+        (status = 401, description = "Нет токена", body = ErrorBody),
+        (status = 404, description = "Произведение не найдено", body = ErrorBody),
+        (status = 409, description = "Слишком много обсуждений", body = ErrorBody),
+    )
+)]
+pub async fn create_entity(
+    State(state): State<AppState>,
+    user: AuthUser,
+    Path(slug): Path<String>,
+    JsonBody(req): JsonBody<CreateAiThread>,
+) -> AppResult<(StatusCode, Json<AiThread>)> {
+    let info = work(&state, &slug, false).await?;
+    let target = Target {
+        entity_id: Some(info.id),
+        ..Target::default()
+    };
+    let row = insert_thread(&state, user.id, target, req.title.as_deref()).await?;
+    Ok((StatusCode::CREATED, Json(row)))
+}
+
+/// Свои обсуждения тега или жанра, свежие сверху.
+#[utoipa::path(
+    get, operation_id = "list_tag_ai_threads", path = "/tags/{slug}/tutor", tag = "ai-tutor",
+    security(("bearer" = [])),
+    params(("slug" = String, Path, description = "slug тега или жанра", example = "horror")),
+    responses(
+        (status = 200, body = Vec<AiThread>),
+        (status = 401, description = "Нет токена", body = ErrorBody),
+        (status = 404, description = "Тег не найден", body = ErrorBody),
+    )
+)]
+pub async fn list_tag(
+    State(state): State<AppState>,
+    user: AuthUser,
+    Path(slug): Path<String>,
+) -> AppResult<Json<Vec<AiThread>>> {
+    let (id, _) = tag(&state, &slug).await?;
+    Ok(Json(list_by(&state, user.id, "tag_id", id).await?))
+}
+
+/// Начать обсуждение тега или жанра.
+#[utoipa::path(
+    post, operation_id = "create_tag_ai_thread", path = "/tags/{slug}/tutor", tag = "ai-tutor",
+    security(("bearer" = [])),
+    params(("slug" = String, Path, description = "slug тега или жанра", example = "horror")),
+    request_body = CreateAiThread,
+    responses(
+        (status = 201, body = AiThread),
+        (status = 401, description = "Нет токена", body = ErrorBody),
+        (status = 404, description = "Тег не найден", body = ErrorBody),
+        (status = 409, description = "Слишком много обсуждений", body = ErrorBody),
+    )
+)]
+pub async fn create_tag(
+    State(state): State<AppState>,
+    user: AuthUser,
+    Path(slug): Path<String>,
+    JsonBody(req): JsonBody<CreateAiThread>,
+) -> AppResult<(StatusCode, Json<AiThread>)> {
+    let (id, _) = tag(&state, &slug).await?;
+    let target = Target {
+        tag_id: Some(id),
+        ..Target::default()
+    };
+    let row = insert_thread(&state, user.id, target, req.title.as_deref()).await?;
+    Ok((StatusCode::CREATED, Json(row)))
+}
+
+/// Свои обсуждения студии, свежие сверху.
+#[utoipa::path(
+    get, operation_id = "list_studio_ai_threads", path = "/studios/{slug}/tutor", tag = "ai-tutor",
+    security(("bearer" = [])),
+    params(("slug" = String, Path, description = "slug студии", example = "legendary-pictures")),
+    responses(
+        (status = 200, body = Vec<AiThread>),
+        (status = 401, description = "Нет токена", body = ErrorBody),
+        (status = 404, description = "Студия не найдена", body = ErrorBody),
+    )
+)]
+pub async fn list_studio(
+    State(state): State<AppState>,
+    user: AuthUser,
+    Path(slug): Path<String>,
+) -> AppResult<Json<Vec<AiThread>>> {
+    let (id, _) = studio(&state, &slug).await?;
+    Ok(Json(list_by(&state, user.id, "studio_id", id).await?))
+}
+
+/// Начать обсуждение студии.
+#[utoipa::path(
+    post, operation_id = "create_studio_ai_thread", path = "/studios/{slug}/tutor", tag = "ai-tutor",
+    security(("bearer" = [])),
+    params(("slug" = String, Path, description = "slug студии", example = "legendary-pictures")),
+    request_body = CreateAiThread,
+    responses(
+        (status = 201, body = AiThread),
+        (status = 401, description = "Нет токена", body = ErrorBody),
+        (status = 404, description = "Студия не найдена", body = ErrorBody),
+        (status = 409, description = "Слишком много обсуждений", body = ErrorBody),
+    )
+)]
+pub async fn create_studio(
+    State(state): State<AppState>,
+    user: AuthUser,
+    Path(slug): Path<String>,
+    JsonBody(req): JsonBody<CreateAiThread>,
+) -> AppResult<(StatusCode, Json<AiThread>)> {
+    let (id, _) = studio(&state, &slug).await?;
+    let target = Target {
+        studio_id: Some(id),
+        ..Target::default()
     };
     let row = insert_thread(&state, user.id, target, req.title.as_deref()).await?;
     Ok((StatusCode::CREATED, Json(row)))
@@ -335,15 +588,7 @@ pub async fn list_person(
     Path(slug): Path<String>,
 ) -> AppResult<Json<Vec<AiThread>>> {
     let (id, _) = person(&state, &slug).await?;
-    let rows = sqlx::query_as(&format!(
-        "SELECT {THREAD_COLUMNS} FROM ai_threads WHERE user_id = $1 AND person_id = $2
-         ORDER BY updated_at DESC LIMIT 100"
-    ))
-    .bind(user.id)
-    .bind(id)
-    .fetch_all(&state.db)
-    .await?;
-    Ok(Json(rows))
+    Ok(Json(list_by(&state, user.id, "person_id", id).await?))
 }
 
 /// Начать обсуждение человека.
@@ -367,8 +612,8 @@ pub async fn create_person(
 ) -> AppResult<(StatusCode, Json<AiThread>)> {
     let (id, _) = person(&state, &slug).await?;
     let target = Target {
-        entity_id: None,
         person_id: Some(id),
+        ..Target::default()
     };
     let row = insert_thread(&state, user.id, target, req.title.as_deref()).await?;
     Ok((StatusCode::CREATED, Json(row)))
@@ -402,7 +647,7 @@ pub async fn list_own(
         .fetch_one(&state.db)
         .await?;
     let rows: Vec<Row> = sqlx::query_as(&format!(
-        "SELECT {THREAD_COLUMNS}, entity_id, person_id FROM ai_threads WHERE user_id = $1
+        "SELECT {THREAD_COLUMNS}, {TARGET_COLUMNS} FROM ai_threads WHERE user_id = $1
          ORDER BY updated_at DESC, id LIMIT $2 OFFSET $3"
     ))
     .bind(user.id)
@@ -411,16 +656,17 @@ pub async fn list_own(
     .fetch_all(&state.db)
     .await?;
     let targets: Vec<Target> = rows.iter().map(|r| r.target).collect();
-    let (entities, people) = target_refs(&state, &targets).await?;
-    // Скрытую книгу или удалённого человека справочник не вернёт — такое обсуждение не показываем.
+    let refs = target_refs(&state, &targets).await?;
+    // Скрытую или удалённую цель справочник не вернёт — такое обсуждение не показываем.
     let items = rows
         .into_iter()
         .filter_map(|r| {
-            let entity = r.target.entity_id.and_then(|id| entities.get(&id).cloned());
-            let person = r.target.person_id.and_then(|id| people.get(&id).cloned());
-            (entity.is_some() || person.is_some()).then_some(AiThreadWithEntity {
-                entity,
-                person,
+            let t = refs.of(&r.target);
+            t.found().then_some(AiThreadWithEntity {
+                entity: t.entity,
+                person: t.person,
+                tag: t.tag,
+                studio: t.studio,
                 thread: r.thread,
             })
         })
@@ -457,15 +703,15 @@ pub async fn get(
     .bind(id)
     .fetch_all(&state.db)
     .await?;
-    let (mut entities, mut people) = target_refs(&state, &[target]).await?;
-    let entity = target.entity_id.and_then(|id| entities.remove(&id));
-    let person = target.person_id.and_then(|id| people.remove(&id));
-    if entity.is_none() && person.is_none() {
+    let t = target_refs(&state, &[target]).await?.of(&target);
+    if !t.found() {
         return Err(AppError::NotFound);
     }
     Ok(Json(AiThreadDetail {
-        entity,
-        person,
+        entity: t.entity,
+        person: t.person,
+        tag: t.tag,
+        studio: t.studio,
         thread,
         messages,
     }))
@@ -553,20 +799,53 @@ pub async fn send(
     }
     let provider = providers::resolve(&state, user.id, req.provider_id).await?;
     // Тексты промптов — из админки (область типа или `person`), иначе встроенные.
-    let (templates, system) = match (target.entity_id, target.person_id) {
-        (Some(entity_id), _) => {
-            let (title, year): (String, Option<i32>) = sqlx::query_as(
-                "SELECT title, extract(year FROM release_date)::int FROM entities WHERE id = $1",
+    let (templates, system) = match target {
+        Target {
+            entity_id: Some(entity_id),
+            ..
+        } => {
+            let (kind, title, year): (String, String, Option<i32>) = sqlx::query_as(
+                "SELECT kind::text, title, extract(year FROM release_date)::int FROM entities WHERE id = $1",
             )
             .bind(entity_id)
             .fetch_one(&state.db)
             .await?;
-            let info = book_by_id(&state, entity_id, title, year).await?;
-            let templates = Templates::load(&state.db, "book").await?;
-            let system = prompt::system(&templates, &info.book, req.fraction, &summary);
+            let info = work_by_id(&state, entity_id, kind, title, year).await?;
+            // Тексты — по виду: книга — «преподаватель литературы» (и прогресс чтения), остальные
+            // — встроенные для произведений (`templates::WORK_BUILTINS`) и правки области вида.
+            let templates = Templates::load(&state.db, &info.kind).await?;
+            let progress = (info.kind == "book").then_some(req.fraction).flatten();
+            let system = prompt::system(&templates, &info.book, progress, &summary);
             (templates, system)
         }
-        (None, Some(person_id)) => {
+        Target {
+            tag_id: Some(tag_id),
+            ..
+        } => {
+            let name: String = sqlx::query_scalar("SELECT name FROM tags WHERE id = $1")
+                .bind(tag_id)
+                .fetch_one(&state.db)
+                .await?;
+            let templates = Templates::load(&state.db, templates::TAG_SCOPE).await?;
+            let system = prompt::system_about(&templates, &format!("«{name}»"), None, &summary);
+            (templates, system)
+        }
+        Target {
+            studio_id: Some(studio_id),
+            ..
+        } => {
+            let name: String = sqlx::query_scalar("SELECT name FROM studios WHERE id = $1")
+                .bind(studio_id)
+                .fetch_one(&state.db)
+                .await?;
+            let templates = Templates::load(&state.db, templates::STUDIO_SCOPE).await?;
+            let system = prompt::system_about(&templates, &format!("«{name}»"), None, &summary);
+            (templates, system)
+        }
+        Target {
+            person_id: Some(person_id),
+            ..
+        } => {
             let (name, original_name, birth_year): (String, Option<String>, Option<i32>) =
                 sqlx::query_as(
                     "SELECT full_name, original_name, extract(year FROM birth_date)::int
@@ -584,7 +863,7 @@ pub async fn send(
             let system = prompt::system_person(&templates, &person, &summary);
             (templates, system)
         }
-        (None, None) => return Err(AppError::NotFound),
+        _ => return Err(AppError::NotFound),
     };
 
     // История — только окно последних реплик: остальное уже в summary.

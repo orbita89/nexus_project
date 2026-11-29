@@ -59,6 +59,23 @@ const MESSAGE_COLUMNS: &str = "m.id, m.author_id, m.reply_to, m.body, m.created_
      m.edited_at, m.deleted_at";
 
 /// Колонка `chat_rooms` комнаты.
+/// Сообщений в чате произведения и сколько за сутки — для сводки карточки
+/// (`GET /entities/{slug}/rating`). Комнаты ещё нет — нули.
+pub(crate) async fn entity_room_counts(state: &AppState, entity_id: Uuid) -> AppResult<(i64, i64)> {
+    // Последние сообщения могут ещё лежать в пачке chat_batcher (до ~1 с) — как и у комнаты.
+    Ok(sqlx::query_as::<_, (i64, i64)>(
+        "SELECT r.messages_count::bigint,
+                (SELECT count(*) FROM chat_messages m
+                  WHERE m.room_id = r.id AND m.deleted_at IS NULL
+                    AND m.created_at > now() - interval '24 hours')
+           FROM chat_rooms r WHERE r.entity_id = $1",
+    )
+    .bind(entity_id)
+    .fetch_optional(&state.db)
+    .await?
+    .unwrap_or((0, 0)))
+}
+
 fn column(room: ChatRoom) -> &'static str {
     match room {
         ChatRoom::Entity(_) => "entity_id",

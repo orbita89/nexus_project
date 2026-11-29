@@ -462,6 +462,16 @@ impl CatalogIndex {
         self.set_entities(next)
     }
 
+    /// Новые оценки Nexus на карточках ([`EntitySidecar::with_nexus`]) — только в памяти: на диск
+    /// не пишется (раз в минуту, и на проде каталог индекса может быть только для чтения).
+    pub fn set_nexus_ratings(&self, changes: &HashMap<u32, sidecar::NexusRating>) {
+        if changes.is_empty() {
+            return;
+        }
+        let next = self.entities.load().with_nexus(changes);
+        self.entities.store(Arc::new(next));
+    }
+
     /// Включить или выключить кэш ответов (для замеров: сколько стоит сам запрос).
     pub fn set_cached(&self, cached: bool) {
         self.cached.store(cached, Ordering::Relaxed);
@@ -736,7 +746,15 @@ impl CatalogIndex {
         for &ord in ranked.ords.iter().skip(offset).take(limit) {
             if let Some(card) = self.card(&searcher, Space::Entity.raw(ord))? {
                 if let Ok(card) = serde_json::from_str::<Card>(&card) {
-                    items.push(card.summary(today));
+                    let mut item = card.summary(today);
+                    // Оценка Nexus — из слоя Б: карточке не нужен отдельный запрос оценок.
+                    item.nexus_rating = sidecar.nexus_rating(ord).map(|(average, count)| {
+                        crate::models::RatingBrief {
+                            average: Some(average),
+                            count,
+                        }
+                    });
+                    items.push(item);
                 }
             }
         }

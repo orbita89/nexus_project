@@ -164,6 +164,12 @@ pub struct EntitySummary {
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     #[sqlx(skip)]
     pub authors: Vec<SummaryAuthor>,
+    /// Оценка Nexus (средняя 1–10 до 0.1 и число) — в выдаче поиска (`GET /search`, из индекса,
+    /// отстаёт от записи до минуты): карточкам не нужен отдельный запрос оценок. Оценок нет или
+    /// список из БД — поля нет.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[sqlx(skip)]
+    pub nexus_rating: Option<RatingBrief>,
 }
 
 /// Автор в строке выдачи: имя и slug страницы человека.
@@ -539,7 +545,7 @@ pub struct PersonReactionCount {
 }
 
 /// Средняя оценка 1–10 и число оценок.
-#[derive(Debug, Clone, Default, Serialize, ToSchema)]
+#[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize, ToSchema)]
 pub struct RatingBrief {
     /// `null` — оценок нет.
     #[schema(example = 8.4)]

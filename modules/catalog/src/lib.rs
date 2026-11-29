@@ -137,6 +137,18 @@ pub fn router() -> OpenApiRouter<AppState> {
             tutor::threads::list_person,
             tutor::threads::create_person
         ))
+        .routes(routes!(
+            tutor::threads::list_entity,
+            tutor::threads::create_entity
+        ))
+        .routes(routes!(
+            tutor::threads::list_tag,
+            tutor::threads::create_tag
+        ))
+        .routes(routes!(
+            tutor::threads::list_studio,
+            tutor::threads::create_studio
+        ))
         .routes(routes!(tutor::threads::list_own))
         .routes(routes!(tutor::threads::get, tutor::threads::delete))
         .routes(routes!(tutor::threads::send))

@@ -184,6 +184,17 @@ pub struct SortMeta {
 
 const _: () = assert!(std::mem::size_of::<SortMeta>() == 8);
 
+/// Оценка Nexus работы для строки выдачи: число оценок и средняя × 100 (`0` — оценок нет).
+/// Отдельной колонкой слоя Б: поиск отдаёт её в карточке, а не отдельным запросом в БД.
+#[repr(C)]
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, bytemuck::Pod, bytemuck::Zeroable)]
+pub struct NexusRating {
+    pub count: u32,
+    pub average_x100: u32,
+}
+
+const _: () = assert!(std::mem::size_of::<NexusRating>() == 8);
+
 /// Готовый порядок по одной сортировке: сущности по порядку и (лениво, только для узких
 /// фильтров) позиция каждой.
 #[derive(Debug, Default, Clone)]
@@ -448,6 +459,8 @@ struct Orders {
     release_day: Column<u32>,
     /// Балл «Рекомендуемые» без ручного места ([`EntityDoc::base_rank`]).
     base_rank: Column<u64>,
+    /// Оценки Nexus по номеру ([`NexusRating`]): в строку выдачи.
+    nexus: Column<NexusRating>,
 }
 
 impl Orders {
@@ -509,6 +522,15 @@ impl EntitySidecar {
         self.generation
     }
 
+    /// Оценка Nexus работы: средняя (до 0.1, как в сводке оценок) и число. Нет оценок — `None`.
+    pub fn nexus_rating(&self, ord: u32) -> Option<(f64, i64)> {
+        let r = self.orders.nexus.get(ord as usize).copied()?;
+        (r.count > 0).then(|| {
+            let average = (f64::from(r.average_x100) / 10.0).round() / 10.0;
+            (average, i64::from(r.count))
+        })
+    }
+
     /// Сколько видимых сущностей.
     pub fn len(&self) -> u64 {
         self.facets.visible.len()
@@ -549,6 +571,28 @@ impl EntitySidecar {
             recommended,
             facets: self.facets.clone(),
             orders: self.orders.clone(),
+        }
+    }
+
+    /// Новые оценки Nexus (`ord → оценка`) в колонку строк выдачи: копия одной колонки, без
+    /// прохода по БД и Tantivy и без пересортировки (порядки «Популярные» / «По оценке» догонит
+    /// суточная пересборка слоя Б). Так оценки на карточках свежие и на проде (индекс только
+    /// читается, слой Б собирают локально).
+    pub fn with_nexus(&self, changes: &HashMap<u32, NexusRating>) -> Self {
+        let mut orders = (*self.orders).clone();
+        let mut nexus = orders.nexus.to_vec();
+        for (&ord, &rating) in changes {
+            if let Some(slot) = nexus.get_mut(ord as usize) {
+                *slot = rating;
+            }
+        }
+        orders.nexus = nexus.into();
+        Self {
+            generation: next_generation(),
+            meta: self.meta.clone(),
+            recommended: self.recommended.clone(),
+            facets: self.facets.clone(),
+            orders: Arc::new(orders),
         }
     }
 
@@ -1225,6 +1269,7 @@ pub struct SidecarBuilder {
     trending: Vec<(u64, u32)>,
     top_rated: Vec<(u64, u32)>,
     awarded: Vec<(u64, u32)>,
+    nexus: Vec<NexusRating>,
 }
 
 impl SidecarBuilder {
@@ -1235,6 +1280,7 @@ impl SidecarBuilder {
             self.meta.resize(at + 1, SortMeta::default());
             self.release_day.resize(at + 1, 0);
             self.base_rank.resize(at + 1, 0);
+            self.nexus.resize(at + 1, NexusRating::default());
         }
         let flag = |on: bool, bit: u16| if on { bit } else { 0 };
         self.meta[at] = SortMeta {
@@ -1304,6 +1350,10 @@ impl SidecarBuilder {
 
         let count = doc.ratings_count.clamp(0, (1 << 24) - 1) as u64;
         let average = (doc.rating_avg.unwrap_or(0.0).clamp(0.0, 100.0) * 1000.0) as u64;
+        self.nexus[at] = NexusRating {
+            count: count as u32,
+            average_x100: (doc.rating_avg.unwrap_or(0.0).clamp(0.0, 10.0) * 100.0).round() as u32,
+        };
         let rank_q = scaled(doc.rank_score, 1000.0);
         self.rating.push(((average << 24) | count, ord));
         self.popular.push(((count << 24) | (day & 0xFF_FFFF), ord));
@@ -1329,6 +1379,7 @@ impl SidecarBuilder {
             mut trending,
             mut top_rated,
             mut awarded,
+            nexus,
         } = self;
         let len = meta.len();
         // При равных ключах — по номеру: выдача не зависит от порядка чтения из БД.
@@ -1369,6 +1420,7 @@ impl SidecarBuilder {
             awarded: Order::new(awarded, len),
             release_day: release_day.into(),
             base_rank: base_rank.into(),
+            nexus: nexus.into(),
         };
         let recommended = recommended(&meta, &orders, &facets.visible);
         EntitySidecar {
@@ -1441,6 +1493,7 @@ impl EntitySidecar {
             cols.push(bytemuck::cast_slice(&order.ords));
             cols.push(bytemuck::cast_slice(order.pos()));
         }
+        cols.push(bytemuck::cast_slice(&o.nexus));
         columns::write(&dir.join(COLUMNS_FILE), &cols)?;
         let tmp = dir.join(format!("{SNAPSHOT_FILE}.tmp"));
         {
@@ -1498,7 +1551,8 @@ impl EntitySidecar {
             |message: &'static str| std::io::Error::new(std::io::ErrorKind::InvalidData, message);
         let mut magic = [0u8; 8];
         input.read_exact(&mut magic)?;
-        if &magic != MAGIC || cols.len() != 3 + 8 * 2 {
+        // Снимок без колонки оценок (старый формат) не читается — слой Б пересоберётся из БД.
+        if &magic != MAGIC || cols.len() != 3 + 8 * 2 + 1 {
             return Err(invalid("unknown snapshot format"));
         }
         let meta: Column<SortMeta> = cols.get(0)?;
@@ -1553,7 +1607,8 @@ impl EntitySidecar {
             }
             hints.insert(group, HintTable::build(items));
         }
-        if release_day.len() != len || base_rank.len() != len {
+        let nexus: Column<NexusRating> = cols.get(3 + 8 * 2)?;
+        if release_day.len() != len || base_rank.len() != len || nexus.len() != len {
             return Err(invalid("snapshot arrays differ in length"));
         }
         let facets = Facets {
@@ -1578,6 +1633,7 @@ impl EntitySidecar {
                 awarded,
                 release_day,
                 base_rank,
+                nexus,
             }),
         })
     }

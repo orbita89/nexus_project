@@ -152,6 +152,7 @@ impl Card {
             imdb_rating: self.imdb_rating,
             imdb_votes: self.imdb_votes,
             authors: self.authors,
+            nexus_rating: None,
         }
     }
 }

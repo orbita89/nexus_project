@@ -12385,6 +12385,10 @@
             },
             "description": "Свои реакции-эмодзи."
           },
+          "review": {
+            "type": "boolean",
+            "description": "Своя рецензия есть (с оценкой, текстом или обоими): нет — карточке незачем спрашивать\n`GET /entities/{slug}/review` (он ответил бы 404)."
+          },
           "watching": {
             "type": "boolean",
             "description": "В интересах («Следить»)."
@@ -15033,7 +15037,10 @@
           "distribution",
           "reactions",
           "reaction_items",
-          "likes_count"
+          "likes_count",
+          "chat_messages",
+          "chat_messages_24h",
+          "threads_count"
         ],
         "properties": {
           "average": {
@@ -15044,6 +15051,18 @@
             "format": "double",
             "description": "Средняя оценка, округлена до 0.1. `null` — оценок нет.",
             "example": 8.3
+          },
+          "chat_messages": {
+            "type": "integer",
+            "format": "int64",
+            "description": "Сообщений в чате произведения (без удалённых) — бейдж «Открыть чат» на карточке, без\nотдельного `GET /chat/{kind}/{slug}`. Комнаты ещё нет — 0.",
+            "example": 412
+          },
+          "chat_messages_24h": {
+            "type": "integer",
+            "format": "int64",
+            "description": "Из них за последние сутки: «разговор живой».",
+            "example": 5
           },
           "count": {
             "type": "integer",
@@ -15087,6 +15106,12 @@
           "reactions": {
             "$ref": "#/components/schemas/Reactions",
             "description": "Реакции зрителей четырьмя старыми видами. Устарело: это те же 🔥 😢 🤔 😴 из\n`reaction_items`. Своя — `GET /entities/{slug}/reactions` (поле `mine`)."
+          },
+          "threads_count": {
+            "type": "integer",
+            "format": "int64",
+            "description": "Тем форума о произведении — число на вкладке «Обсуждения» в ленте карточки; сами темы\nгрузятся, только когда вкладку открыли.",
+            "example": 3
           }
         }
       },

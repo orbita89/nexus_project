@@ -365,13 +365,29 @@ const RATINGS_SYNC_OVERLAP_SECS: i64 = 60;
 /// сводки. Оценки пишет `social` через `EntityRatings` (после каждой рецензии и при старте),
 /// модулю `social` о поиске знать не нужно. Повтор безопасен: документы строятся целиком из БД.
 pub fn spawn_ratings_sync(state: AppState) {
-    if state.config.search_index_dir.is_none() || state.config.search_index_readonly {
+    if state.config.search_index_dir.is_none() {
         return;
     }
     tokio::spawn(async move {
+        // Числа на карточках выдачи — точечно в памяти, и на проде (индекс только читается):
+        // первый проход — все сводки (привезённый слой Б собран с локальными оценками), дальше —
+        // изменившиеся.
+        let mut cards_since = None;
         let mut since = None;
         loop {
+            match apply_card_ratings(&state, cards_since).await {
+                Ok((next, count)) => {
+                    cards_since = Some(next);
+                    if count > 0 {
+                        tracing::info!(entities = count, "nexus ratings applied to search cards");
+                    }
+                }
+                Err(error) => tracing::warn!(%error, "nexus ratings cards update failed"),
+            }
             tokio::time::sleep(RATINGS_SYNC_INTERVAL).await;
+            if state.config.search_index_readonly {
+                continue;
+            }
             match sync_ratings(&state, since).await {
                 Ok((next, count)) => {
                     since = Some(next);
@@ -383,6 +399,55 @@ pub fn spawn_ratings_sync(state: AppState) {
             }
         }
     });
+}
+
+/// Оценки Nexus на карточках выдачи: сводки, изменённые после `since` (`None` — все), — точечно
+/// в колонку слоя Б единого индекса (все виды, книги тоже), только в памяти. Ни Tantivy, ни прохода по
+/// каталогу; запрос — по индексу `entity_ratings`, сопоставление с номером — `catalog_entity_ords`.
+pub async fn apply_card_ratings(
+    state: &AppState,
+    since: Option<DateTime<Utc>>,
+) -> Result<(DateTime<Utc>, usize), BoxError> {
+    let next: DateTime<Utc> = sqlx::query_scalar("SELECT now()")
+        .fetch_one(&state.db)
+        .await?;
+    let rows: Vec<(i32, i64, Option<f64>)> = sqlx::query_as(
+        "SELECT o.ord, r.count, r.average FROM entity_ratings r
+         JOIN catalog_entity_ords o ON o.entity_id = r.entity_id
+         WHERE $1::timestamptz IS NULL OR r.updated_at > $1",
+    )
+    .bind(since)
+    .fetch_all(&state.db)
+    .await?;
+    let count = rows.len();
+    let ratings: HashMap<u32, (u32, u32)> = rows
+        .into_iter()
+        .filter_map(|(ord, count, average)| {
+            let ord = u32::try_from(ord).ok()?;
+            let count = count.clamp(0, i64::from(u32::MAX)) as u32;
+            let average = (average.unwrap_or(0.0).clamp(0.0, 10.0) * 100.0).round() as u32;
+            Some((ord, (count, average)))
+        })
+        .collect();
+    if !ratings.is_empty() {
+        if let Some(Ok(index)) = crate::index::sync::open(state) {
+            let changes = ratings
+                .iter()
+                .map(|(&ord, &(count, average_x100))| {
+                    let rating = crate::index::sidecar::NexusRating {
+                        count,
+                        average_x100,
+                    };
+                    (ord, rating)
+                })
+                .collect();
+            tokio::task::spawn_blocking(move || index.set_nexus_ratings(&changes)).await?;
+        }
+    }
+    Ok((
+        next - chrono::Duration::seconds(RATINGS_SYNC_OVERLAP_SECS),
+        count,
+    ))
 }
 
 /// Один проход [`spawn_ratings_sync`]: сводки, изменённые после `since` (`None` — все), → индекс.

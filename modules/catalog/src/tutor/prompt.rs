@@ -70,7 +70,9 @@ pub struct Person {
     pub birth_year: Option<i32>,
 }
 
-fn system_about(t: &Templates, about: &str, progress: Option<f32>, summary: &str) -> String {
+/// Системный промпт по готовой подписи цели `about` (произведение, тег, студия): роль из шаблона,
+/// прогресс чтения (только у книги) и резюме ранних реплик.
+pub fn system_about(t: &Templates, about: &str, progress: Option<f32>, summary: &str) -> String {
     let mut s = t.render(templates::SYSTEM, &[("about", about)]);
     match progress {
         Some(p) if p < 0.98 => {
