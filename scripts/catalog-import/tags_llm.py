@@ -94,10 +94,25 @@ SYSTEM = """Ты — ведущий контент-редактор, дата-и
 ФОРМАТ: на вход приходит JSON-массив тайтлов с полем "id". Ответ — СТРОГО валидный JSON-массив без markdown и без текста вокруг: по одному объекту на каждый входной тайтл, в том же порядке:
 {{"id": "<тот же id>", "is_valid_title": true|false, "cleaned_title": "...", "entity_type": "movie"|"series"|null, "is_anime": true|false, "cleaned_genres": [...], "tags": [...], "top_person_matched": "..."|null, "restore_from_archive": true|false, "restore_reason": "..."}}"""
 
+# Компактный формат для разметки агентами (export): номер строки вместо UUID и в ответе только то,
+# что пишет apply — теги, недостающие жанры, признак «не кино». Ответ в ~5 раз короче полного.
+LITE = """Ты — киноредактор. Назначь каждому тайтлу кураторские теги и недостающие жанры.
+
+ПРАВИЛА:
+1. Архивная хроника, любительская съёмка, бэкстейдж, трейлер, тизер, новости, телепередача, концерт, клип, битый файл — не кино: ответ {{"n": N, "x": 1}}.
+""" + "2. " + SYSTEM.split("4. ")[1].split("5. top_person")[0].replace('"tags":', '"t":') + """3. "a": 1 — аниме: японская анимация (фильм или сериал) или явная стилизация под неё. Иначе поле не пиши.
+4. "g": жанры (с заглавной, например "Драма"), которых явно не хватает в поле genres тайтла; обычно ничего. Уже указанные не повторяй.
+
+СПИСОК РАЗРЕШЁННЫХ ТЕГОВ:
+{tags}
+
+ФОРМАТ: вход — JSON-массив тайтлов с номером "n". Выход — по строке JSON на тайтл, в том же порядке, без пробелов и лишних полей; пустые "t" и "g" не пиши:
+{{"n":0,"t":["Тег"],"g":["Жанр"]}}  или  {{"n":1}}  или  {{"n":2,"a":1}}  или  {{"n":3,"x":1}}"""
+
 CANDIDATES = """
 SELECT e.id::text, e.kind::text, e.title, e.original_title,
        EXTRACT(YEAR FROM e.release_date)::int AS year,
-       left(e.description, 350) AS description,
+       left(e.description, 120) AS description,
        e.metadata->'countries' AS countries,
        (SELECT array_agg(t.name ORDER BY t.name) FROM entity_tags et
           JOIN tags t ON t.id = et.tag_id AND t.kind = 'genre' WHERE et.entity_id = e.id) AS genres,
@@ -106,7 +121,7 @@ SELECT e.id::text, e.kind::text, e.title, e.original_title,
           WHERE c.entity_id = e.id AND c.role = 'director' ORDER BY c.position LIMIT 2) p) AS directors,
        (SELECT array_agg(p.name) FROM (
           SELECT p.full_name AS name FROM entity_credits c JOIN people p ON p.id = c.person_id
-          WHERE c.entity_id = e.id AND c.role = 'actor' ORDER BY c.position LIMIT 5) p) AS cast
+          WHERE c.entity_id = e.id AND c.role = 'actor' ORDER BY c.position LIMIT 3) p) AS cast
 FROM entities e
 LEFT JOIN entity_stats st ON st.entity_id = e.id
 WHERE e.active AND e.kind IN ('movie', 'series')
@@ -115,16 +130,32 @@ OFFSET %s LIMIT %s
 """
 
 
+def read_out(path: str) -> list[dict]:
+    """Строки out_*.jsonl в полном виде. Компактные ({"n", "t", "g", "x"}) получают id из ids_<номер>.json
+    той же пачки, а жанры — дописанными к уже известным (apply только добавляет)."""
+    ids, rows = None, []
+    m = re.search(r"out_(\d{4})\.jsonl$", path)
+    ids_path = os.path.join(os.path.dirname(path), f"ids_{m[1]}.json") if m else ""
+    if os.path.exists(ids_path):
+        with open(ids_path, encoding="utf-8") as f:
+            ids = json.load(f)
+    if not os.path.exists(path):
+        return rows
+    with open(path, encoding="utf-8") as f:
+        for line in f:
+            try:
+                r = json.loads(line)
+                if "id" not in r:
+                    r = {"id": ids[int(r["n"])], "is_valid_title": not r.get("x"), "is_anime": bool(r.get("a")),
+                         "tags": r.get("t") or [], "cleaned_genres": r.get("g") or []}
+                rows.append(r)
+            except (ValueError, KeyError, TypeError, IndexError):
+                pass
+    return rows
+
+
 def load_done(path: str) -> set[str]:
-    done: set[str] = set()
-    if os.path.exists(path):
-        with open(path, encoding="utf-8") as f:
-            for line in f:
-                try:
-                    done.add(json.loads(line)["id"])
-                except (ValueError, KeyError):
-                    pass
-    return done
+    return {r["id"] for r in read_out(path)}
 
 
 def brief(row: dict) -> dict:
@@ -210,17 +241,21 @@ def export(args) -> None:
     conn.close()
     rows = [r for r in rows if r["id"] not in done]
     # номера продолжают уже занятые (in_/out_), пачки полные — без дыр от готовых тайтлов
-    used = [int(n[3:7]) for n in os.listdir(args.dir)
-            if re.fullmatch(r"(in|out)_\d{4}\.(json|jsonl)", n)]
+    used = [int(m[2]) for n in os.listdir(args.dir)
+            if (m := re.fullmatch(r"(in|out)_(\d{4})\.(json|jsonl)", n))]
     base = max(used) + 1 if used else 0
     n = 0
     for i in range(0, len(rows), args.chunk):
         with open(os.path.join(args.dir, f"in_{base + n:04d}.json"), "w", encoding="utf-8") as f:
-            json.dump([brief(r) for r in rows[i:i + args.chunk]], f, ensure_ascii=False)
+            chunk = rows[i:i + args.chunk]
+            json.dump([{"n": j, **{k: v for k, v in brief(r).items() if k != "id"}} for j, r in enumerate(chunk)],
+                      f, ensure_ascii=False, separators=(",", ":"))
+        with open(os.path.join(args.dir, f"ids_{base + n:04d}.json"), "w", encoding="utf-8") as f:
+            json.dump([r["id"] for r in chunk], f)
         n += 1
+    with open(os.path.join(args.dir, "system_prompt.txt"), "w", encoding="utf-8") as f:
+        f.write(LITE.format(tags=json.dumps(TAGS, ensure_ascii=False)))
     log.info("пачек: %d, тайтлов к разметке %d, уже готово %d", n, len(rows), len(done))
-    return
-    log.info("пачек: %d, тайтлов выбрано %d, уже готово %d", n, len(rows), len(done))
 
 
 def apply(args) -> None:
@@ -239,10 +274,9 @@ def apply(args) -> None:
     pairs, stats, unknown, seen = set(), {"valid": 0, "invalid": 0}, {}, set()
     allowed = set(TAGS)
     for path in args.inp:
-        with open(path, encoding="utf-8") as f:
-            for line in f:
+        for raw in read_out(path):
                 try:
-                    r = normalize(json.loads(line), allowed)  # ответу модели не доверяем
+                    r = normalize(raw, allowed)  # ответу модели не доверяем
                 except (ValueError, KeyError, TypeError):
                     continue
                 seen.add(r["id"])
@@ -252,7 +286,8 @@ def apply(args) -> None:
                 stats["valid"] += 1
                 for t in r["tags"]:
                     pairs.add((r["id"], by_lower[t.lower()]))
-                for g in r.get("cleaned_genres") or []:
+                # Аниме — жанр (миграция 20261226100000), из признака is_anime, в т.ч. старых ответов.
+                for g in (r.get("cleaned_genres") or []) + (["Аниме"] if r.get("is_anime") else []):
                     gid = by_genre.get(g.lower())
                     if gid:
                         pairs.add((r["id"], gid))
