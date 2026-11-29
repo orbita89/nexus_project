@@ -36,6 +36,9 @@ pub struct EntityState {
     /// Своя заметка.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub note: Option<String>,
+    /// Есть свои пометки в книге (закладки, выделения): нет — страница книги их не спрашивает.
+    #[serde(skip_serializing_if = "std::ops::Not::not")]
+    pub annotations: bool,
     /// В интересах («Следить»).
     #[serde(skip_serializing_if = "std::ops::Not::not")]
     pub watching: bool,
@@ -171,6 +174,11 @@ async fn snapshot(state: &AppState, user: Uuid, version: i64) -> AppResult<MySta
             .bind(user)
             .fetch_all(db)
             .await?;
+    let annotated: Vec<Uuid> =
+        sqlx::query_scalar("SELECT DISTINCT entity_id FROM book_annotations WHERE user_id = $1")
+            .bind(user)
+            .fetch_all(db)
+            .await?;
     let entity_watch: Vec<Uuid> =
         sqlx::query_scalar("SELECT entity_id FROM user_interests WHERE user_id = $1")
             .bind(user)
@@ -222,6 +230,7 @@ async fn snapshot(state: &AppState, user: Uuid, version: i64) -> AppResult<MySta
         .chain(reactions.iter().map(|(id, _)| *id))
         .chain(entity_notes.iter().map(|(id, _)| *id))
         .chain(entity_watch.iter().copied())
+        .chain(annotated.iter().copied())
         .collect();
     let person_ids: Vec<Uuid> = person_likes
         .iter()
@@ -268,6 +277,11 @@ async fn snapshot(state: &AppState, user: Uuid, version: i64) -> AppResult<MySta
     for id in entity_watch {
         if let Some(slug) = slug_of(&id) {
             entities.entry(slug).or_default().watching = true;
+        }
+    }
+    for id in annotated {
+        if let Some(slug) = slug_of(&id) {
+            entities.entry(slug).or_default().annotations = true;
         }
     }
 

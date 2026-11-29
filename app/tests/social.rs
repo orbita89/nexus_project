@@ -5651,4 +5651,19 @@ async fn my_state_snapshot_with_etag(pool: PgPool) {
         get(None).await.json()["entities"]["dune-2021"],
         json!({ "mark": "later", "watching": true, "review": true })
     );
+
+    // Пометка в книге — признак `annotations` у книги: странице незачем спрашивать список.
+    let marked = ctx
+        .send(
+            Method::POST,
+            "/books/dune-novel/annotations",
+            Some(json!({ "kind": "bookmark", "cfi": "epubcfi(/6/14!/4/2/1:0)" })),
+            Some(&alice),
+        )
+        .await;
+    assert!(marked.status.is_success(), "{}", marked.status);
+    assert_eq!(
+        get(None).await.json()["entities"]["dune-novel"]["annotations"],
+        true
+    );
 }

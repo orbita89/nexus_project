@@ -12353,6 +12353,10 @@
         "type": "object",
         "description": "Моё о произведении. Пустые поля не отдаются.",
         "properties": {
+          "annotations": {
+            "type": "boolean",
+            "description": "Есть свои пометки в книге (закладки, выделения): нет — страница книги их не спрашивает."
+          },
           "liked": {
             "type": "boolean"
           },
